@@ -1,0 +1,161 @@
+@page "/comercial/tipos-catalogo-precios"
+@attribute [Authorize]
+@using TipoModel = KONSolutions.Shared.Models.Comercial.ComercialTiposCatalogoPrecios
+@inject HttpClient Http
+@inject ConfigService ConfigSvc
+@inject IDialogService DialogService
+@inject AccessLogService AccessLog
+@inject ControlCambiosClientService Cambios
+@inject ShortcutService ShortcutSvc
+@implements IDisposable
+@inject ErrorLogService ErrorLog
+
+<PageTitle>Tipos de Catálogo de Precios · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<div class="d-flex align-center gap-3 mb-4 grid-header-compacto">
+    <div class="grid-header-titulo">
+        <TituloPagina Fallback="Tipos de Catálogo de Precios" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        <MudText Class="mono" Style="opacity:.5;font-size:.82rem;color:var(--subtitulo-color,#6b6358);">Schema COMERCIAL · @_visibles.Count de @_items.Count registros</MudText>
+    </div>
+    <BarraBusqueda @bind-Value="_search" OnSearch="Buscar" Placeholder="Buscar tipo de catálogo de precios..." DebounceInterval="400" MaxWidth="719px" Class="grid-header-search" />
+    <GridClearFiltersButton OnClear="LimpiarFiltros" HasFilters="@(_filtros.Any(f=>f.Value is not null))" />
+    <div class="grid-header-divider"></div>
+    <div class="d-flex gap-2">
+        <GridRefreshButton OnRefresh="Load" />
+        <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion"
+                         Zona="@AccionesBotones.ZonaBotones.Header" OnAccion="OnAccionHeader" />
+    </div>
+</div>
+
+<MudPaper Elevation="0" Style="border:1px solid var(--line);">
+    <div data-resizable-grid="tipos-catalogo-precios" style="position:relative;">
+    <MudDataGrid T="TipoModel" Items="_visibles" Dense="true" Hover="true" Striped="true"
+                 Height="100%" FixedHeader="true" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica">
+        <Columns>
+            @foreach (var (col, titulo, ancho) in _columnas)
+            {
+                var c = col;
+                <TemplateColumn Sortable="false" Title="@titulo" Width="@ancho">
+                    <HeaderTemplate>
+                        <div class="d-flex align-center gap-1"><EncabezadoOrdenable Texto="@titulo" Activo="@(_ordenColumna == c)" Ascendente="_ordenAscendente" OnClick="@(() => ToggleOrden(c))" />
+                            <FiltroExcelColumna T="TipoModel" ItemsBase="@Base(c)" ValorDe="@(x => Valor(x, c))"
+                                                ValoresActivos="_filtros.GetValueOrDefault(c)" ValoresActivosChanged="@(v => Filtro(c, v))" />
+                        </div>
+                    </HeaderTemplate>
+                    <CellTemplate>@Valor(context.Item, c)</CellTemplate>
+                </TemplateColumn>
+            }
+            <TemplateColumn Title="Acciones" Sortable="false">
+                <CellTemplate>
+                    @{ var item = context.Item; }
+                    <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion"
+                                     Zona="@AccionesBotones.ZonaBotones.Grilla" OnAccion="@(b=>OnAccionGrilla(item,b))" />
+                </CellTemplate>
+            </TemplateColumn>
+        </Columns>
+        <NoRecordsContent><MudText Class="pa-6 mono" Style="opacity:.5;">Sin registros.</MudText></NoRecordsContent>
+        <PagerContent><MudDataGridPager T="TipoModel" /></PagerContent>
+    </MudDataGrid>
+    <div class="grid-resize-handle"></div>
+    </div>
+</MudPaper>
+
+@code {
+    [Parameter] public string CodAplicacion       { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+
+    private Func<Task>? _onCambio;
+    private List<TipoModel> _items = new();
+    private string _search = "";
+    private readonly Dictionary<int, HashSet<string>?> _filtros = new();
+    private int? _ordenColumna;
+    private bool _ordenAscendente = true;
+
+    // (columna, titulo, ancho)
+    private static readonly (int, string, string)[] _columnas = { (0, "Código", "120px"), (1, "Descripción", "320px"), (2, "Catálogo matriz", "160px") };
+
+    private static string Valor(TipoModel x, int c) => c switch
+    {
+        0 => x.COD_TIPO_CATALOGO_PRECIO ?? "",
+        1 => x.DES_TIPO_CATALOGO_PRECIO ?? "",
+        _ => x.FLG_CATALOGO_MATRIZ == true ? "Sí" : "No"
+    };
+
+    private void ToggleOrden(int c) { if (_ordenColumna == c) _ordenAscendente = !_ordenAscendente; else { _ordenColumna = c; _ordenAscendente = true; } StateHasChanged(); }
+    private List<TipoModel> Ordenar(List<TipoModel> l)
+    {
+        if (_ordenColumna is not int c) return l;
+        Func<TipoModel, object> k = x => Valor(x, c);
+        return (_ordenAscendente ? l.OrderBy(k) : l.OrderByDescending(k)).ToList();
+    }
+    private List<TipoModel> _visibles => Ordenar(Aplicar(-1));
+    private List<TipoModel> Base(int c) => Aplicar(c);
+    private List<TipoModel> Aplicar(int excepto)
+    {
+        IEnumerable<TipoModel> q = _items;
+        foreach (var (c, v) in _filtros) if (c != excepto && v is not null) q = q.Where(x => v.Contains(Valor(x, c)));
+        return q.ToList();
+    }
+    private void Filtro(int c, HashSet<string>? v) { _filtros[c] = v; StateHasChanged(); }
+    private void LimpiarFiltros() { foreach (var k in _filtros.Keys.ToList()) _filtros[k] = null; StateHasChanged(); }
+
+    private async Task Buscar() => await Load();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await AccessLog.LogNavegacionAsync("COMERCIAL", "TiposCatalogoPrecios");
+        await Load();
+        _onCambio = async () => await InvokeAsync(async () => { await Load(); StateHasChanged(); });
+        Cambios.Suscribir("COMERCIAL.TIPOS_CATALOGO_PRECIOS", _onCambio);
+        ShortcutSvc.NuevoRequested += OnAtajoNuevo;
+    }
+
+    private async void OnAtajoNuevo() => await InvokeAsync(() => Abrir(null, CrudModo.Create));
+
+    private async Task Load()
+    {
+        try
+        {
+            var ruta = string.IsNullOrWhiteSpace(_search) ? ApiRoutes.Comercial.TiposCatalogoPrecios : $"{ApiRoutes.Comercial.TiposCatalogoPrecios}/search?search={Uri.EscapeDataString(_search)}";
+            var r = await Http.GetFromJsonAsync<KONSolutions.Shared.Common.ApiResponse<List<TipoModel>>>(ruta);
+            _items = r?.Data ?? new();
+        }
+        catch (Exception ex)
+        {
+            await ErrorLog.LogAsync(ex, nameof(ComercialTiposCatalogoPrecios), nameof(Load));
+            await ErrorDialogHelper.MostrarAvisoAsync("No se pudo cargar la información. Ver detalle en el log de errores.", DialogService, nameof(ComercialTiposCatalogoPrecios));
+            _items = new();
+        }
+    }
+
+    private Task OnAccionHeader(BotonTreeviewItem b) => b.FLG_ACCION_POST == true ? Abrir(null, CrudModo.Create) : Task.CompletedTask;
+
+    private Task OnAccionGrilla(TipoModel item, BotonTreeviewItem b)
+    {
+        // del más específico al más genérico (Modificar trae GET y PUT; Eliminar, GET y DELETE)
+        if (b.FLG_ACCION_DELETE == true) return Abrir(item, CrudModo.Delete);
+        if (b.FLG_ACCION_PUT    == true) return Abrir(item, CrudModo.Update);
+        if (b.FLG_ACCION_GET    == true) return Abrir(item, CrudModo.Read);
+        return Task.CompletedTask;
+    }
+
+    private async Task Abrir(TipoModel? item, CrudModo modo)
+    {
+        var titulo = modo switch
+        {
+            CrudModo.Create => "Nuevo tipo de catálogo de precios",
+            CrudModo.Delete => $"Eliminar · {item?.DES_TIPO_CATALOGO_PRECIO}",
+            _               => $"Editar · {item?.DES_TIPO_CATALOGO_PRECIO}"
+        };
+        var dlg = await DialogService.ShowAsync<ComercialTiposCatalogoPreciosDialog>(titulo,
+            new DialogParameters { ["Item"] = item, ["Modo"] = modo, ["CodAplicacion"] = CodAplicacion, ["CodOpcionAplicacion"] = CodOpcionAplicacion },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        if ((await dlg.Result) is { Canceled: false }) await Load();
+    }
+
+    public void Dispose()
+    {
+        Cambios.Desuscribir("COMERCIAL.TIPOS_CATALOGO_PRECIOS", _onCambio ?? (() => Task.CompletedTask));
+        ShortcutSvc.NuevoRequested -= OnAtajoNuevo;
+    }
+}

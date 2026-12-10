@@ -1,0 +1,764 @@
+@using UnidadModel = KONSolutions.Shared.Models.Comercial.ComercialUnidadesComerciales
+@using ZonaModel = KONSolutions.Shared.Models.Zonificacion.Zonificacion
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Shared.Common
+@using Microsoft.JSInterop
+@using System.Globalization
+@implements IAsyncDisposable
+@inject HttpClient Http
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+@* PLANO DE UNIDADES COMERCIALES (mesas, stands, lockers) — dos dimensiones, igual idea que los racks de almacén pero planos.
+   Se dibuja sobre el plano (IMG_PLANO) de la zonificación elegida; las medidas van en CENTÍMETROS desde la esquina superior
+   izquierda y el lienzo se mide con VAL_ANCHO_METROS x VAL_LARGO_METROS de la zonificación. Lo que se guarda aquí es lo que
+   luego lee la pantalla POS de restaurante (GET .../unidades-comerciales/por-zona/{sucursal}/{zonificacion}). *@
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.PinDrop" Color="Color.Primary" />
+            <span>Plano de unidades comerciales@(_zona is null ? "" : " · " + _zona.DES_ZONIFICACION)</span>
+            <span style="flex:1;"></span>
+            <MudTooltip Text="@(_completa ? "Volver al tamaño normal" : "Expandir a pantalla completa")">
+                <MudIconButton Icon="@(_completa ? Icons.Material.Filled.FullscreenExit : Icons.Material.Filled.Fullscreen)" Size="Size.Small" OnClick="AlternarPantallaCompleta" />
+            </MudTooltip>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        @* Estilos propios (van con el componente: no dependen de app.css ni de su caché). En PANTALLA COMPLETA el diálogo es una columna flexible y el cuerpo (panel + plano)
+           ocupa todo el alto que queda hasta los botones Cerrar / Guardar; normal, el plano tiene su alto máximo habitual. *@
+        <style>
+            .kx-pl-cuerpo { display:flex; gap:16px; align-items:stretch; }
+            /* Ficha de la unidad: mismo formato que la ficha del diagrama de estructura (DisenosDiagramaEstructura): barra lateral de color, chip del tipo, título, código, filas etiqueta/valor y total. */
+            .kx-ficha { --fc:#64748b; position:fixed; z-index:9999; pointer-events:none; box-sizing:border-box; width:max-content; min-width:230px; max-width:340px;
+                background:var(--mud-palette-surface, #fff); color:var(--mud-palette-text-primary, #222); font-size:12px; line-height:1.35;
+                border:1px solid var(--mud-palette-lines-default, #d8d8d8); border-left:6px solid var(--fc); border-radius:8px; padding:9px 12px 10px;
+                box-shadow:0 10px 28px rgba(0,0,0,.24), 0 2px 6px rgba(0,0,0,.14); }
+            .kx-ficha-cab { display:flex; align-items:center; gap:6px; margin-bottom:5px; }
+            .kx-ficha-tipo { font-size:10px; font-weight:700; letter-spacing:.07em; text-transform:uppercase; padding:1px 8px; border-radius:9px;
+                background:color-mix(in srgb, var(--fc) 16%, transparent); border:1px solid color-mix(in srgb, var(--fc) 55%, transparent); }
+            .kx-ficha-aviso { font-size:10px; font-weight:700; color:#fff; background:#dc2626; border-radius:9px; padding:1px 8px; }
+            .kx-ficha-img { float:right; width:48px; height:48px; object-fit:contain; background:#fff; border:1px solid var(--mud-palette-lines-default, #ddd); border-radius:4px; margin:0 0 4px 8px; }
+            .kx-ficha-titulo { font-size:13px; font-weight:600; overflow-wrap:anywhere; }
+            .kx-ficha-cod { font-family:'Spline Sans Mono', ui-monospace, monospace; font-size:10.5px; opacity:.62; margin-top:1px; overflow-wrap:anywhere; }
+            .kx-ficha-filas { clear:both; margin-top:7px; border-top:1px solid var(--mud-palette-lines-default, #ddd); padding-top:4px; }
+            .kx-ficha-fila { display:flex; justify-content:space-between; gap:18px; padding:2px 0; }
+            .kx-ficha-fila + .kx-ficha-fila { border-top:1px dotted color-mix(in srgb, currentColor 18%, transparent); }
+            .kx-ficha-et { opacity:.66; white-space:nowrap; }
+            .kx-ficha-val { font-weight:600; text-align:right; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+            .kx-ficha-total { display:flex; justify-content:space-between; gap:18px; margin-top:7px; padding:5px 8px; border-radius:6px; font-size:13px; font-weight:700;
+                background:color-mix(in srgb, var(--fc) 13%, transparent); }
+            .kx-pl-izq { flex:0 0 300px; min-width:0; }
+            .kx-pl-der { flex:1 1 0; min-width:0; }
+            @@media (max-width: 900px) { .kx-pl-cuerpo { flex-direction:column; } .kx-pl-izq { flex:0 0 auto; } }
+            .mud-dialog:has(.kx-pl-completa-marca) { display:flex; flex-direction:column; }
+            .mud-dialog:has(.kx-pl-completa-marca) .mud-dialog-content { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
+            .kx-pl-completa-marca { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; }
+            .kx-pl-completa-marca .kx-pl-cuerpo { flex:1 1 auto; min-height:0; }
+            .kx-pl-completa-marca .kx-pl-izq, .kx-pl-completa-marca .kx-pl-der { display:flex; flex-direction:column; min-height:0; }
+            .kx-pl-completa-marca .kx-pl-panel, .kx-pl-completa-marca .kx-pl-plano { flex:1 1 auto; min-height:0; overflow:auto; }
+        </style>
+        <div class="@("kx-pl-relleno" + (_completa ? " kx-pl-completa-marca" : ""))">
+        <div class="d-flex gap-3 mb-3 flex-wrap" style="align-items:flex-start;">
+            <div style="min-width:280px;flex:1;">
+                <AriaCombo TItem="ComboboxItem" Items="_sucursales" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)"
+                           Value="@_codSucursal" ValueChanged="OnSucursalChanged" Label="Sucursal" />
+            </div>
+            <div style="min-width:280px;flex:1;">
+                <AriaCombo TItem="ComboboxItem" Items="_zonas" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)"
+                           Value="@_codZonificacion" ValueChanged="OnZonificacionChanged" Label="Zonificación"
+                           Disabled="@string.IsNullOrWhiteSpace(_codSucursal)" />
+            </div>
+            <div style="min-width:200px;">
+                <MudText Class="mono" Style="opacity:.6;font-size:.75rem;">Zoom @(Inv(_zoom * 100))%</MudText>
+                <MudSlider T="double" @bind-Value="_zoom" Min="0.5" Max="3" Step="0.1" Size="Size.Small" />
+            </div>
+        </div>
+
+        @if (_cargando)
+        {
+            <div class="d-flex justify-center pa-8"><MudProgressCircular Indeterminate="true" /></div>
+        }
+        else if (_zona is null)
+        {
+            <MudText Class="mono pa-6" Style="opacity:.5;">Elige una sucursal y una zonificación para ver su plano.</MudText>
+        }
+        else if (_zona.IMG_PLANO is not { Length: > 0 })
+        {
+            <MudAlert Severity="Severity.Info">Ni esta zonificación ni sus zonas padre tienen plano cargado. Cárgalo en el plano principal (la zona padre): Sucursales → Zonificación → editar «@_zona.DES_ZONIFICACION» o su padre.</MudAlert>
+        }
+        else if (!(_zona.VAL_ANCHO_METROS is > 0 && _zona.VAL_LARGO_METROS is > 0))
+        {
+            <MudAlert Severity="Severity.Warning">Esta zonificación no tiene medidas (ancho y largo en metros). Defínelas en Sucursales → Zonificación → editar «@_zona.DES_ZONIFICACION» para poder ubicar las unidades a escala real.</MudAlert>
+        }
+        else
+        {
+            @if (_codPlano != _codZonificacion)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">«@_codZonificacion» no tiene plano propio: se usa el plano principal de su zona padre «@_zona.COD_ZONIFICACION - @_zona.DES_ZONIFICACION», con las unidades de todas sus zonas.</MudAlert>
+            }
+            <div class="kx-pl-cuerpo">
+                <div class="kx-pl-izq">
+                    <div @ref="_panelRef" class="kx-pl-panel mud-paper mud-elevation-0 pa-2" style="@($"border:1px solid var(--line);{AltoMax}overflow:auto;")">
+                        <MudText Typo="Typo.subtitle2" Class="px-1">Unidades de esta zonificación</MudText>
+                        <MudText Class="mono px-1 mb-1" Style="opacity:.55;font-size:.75rem;">@_unidades.Count(u => u.EstaUbicada) de @_unidades.Count ubicadas</MudText>
+                        @if (_unidades.Any(u => !u.EstaUbicada))
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.AutoAwesomeMosaic" Class="mb-2" OnClick="ColocarTodas">Colocar todas las que faltan (@_unidades.Count(u => !u.EstaUbicada))</MudButton>
+                        }
+                        @if (_unidades.Count == 0)
+                        {
+                            <MudText Class="mono pa-2" Style="opacity:.5;font-size:.8rem;">No hay unidades en esta zonificación. Créalas en Unidades Comerciales asignándoles esta sucursal y zonificación.</MudText>
+                        }
+                        @* Todas las unidades que usan este plano, agrupadas por zona y colgando del plano principal (zona padre). *@
+                        <div class="px-1 pb-1 mono" style="font-size:.75rem;font-weight:700;color:var(--mud-palette-primary);">▾ @_zona.COD_ZONIFICACION - @_zona.DES_ZONIFICACION · plano principal</div>
+                        @foreach (var g in _unidades.GroupBy(x => x.COD_ZONIFICACION ?? "").OrderBy(x => x.Key, StringComparer.Ordinal))
+                        {
+                            <div class="px-2 pt-1 mono" style="font-size:.72rem;opacity:.7;">└ @NombreZona(g.Key) · @g.Count(x => x.EstaUbicada)/@g.Count()</div>
+                            @foreach (var u in g.OrderBy(x => x.EstaUbicada).ThenBy(x => x.NUM_UNIDAD_COMERCIAL))
+                            {
+                                var n = u.NUM_UNIDAD_COMERCIAL ?? 0;
+                                @* data-arrastre-unidad: planoEditor.js sigue el puntero y, al soltar sobre el plano, llama a SoltarUnidad. *@
+                                <div class="d-flex align-center gap-1 py-1 pl-4 pr-1" style="@($"cursor:grab;border-radius:4px;{(_sel == n ? "background:rgba(37,99,235,.12);" : "")}")"
+                                     data-arrastre-unidad="@n"
+                                     @onpointerenter="@(e => MostrarFicha(n, e))" @onpointerleave="OcultarFicha" @onpointerdown="OcultarFicha"
+                                     @onclick="@(() => _sel = n)">
+                                    <span style="width:10px;height:10px;border-radius:2px;flex:none;background:@ColorUnidad(u);"></span>
+                                    <div style="min-width:0;flex:1;">
+                                        <div style="font-size:.82rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">@n · @u.DES_UNIDAD_COMERCIAL@(_cambios.Contains(n) ? " •" : "")</div>
+                                        <div class="mono" style="opacity:.55;font-size:.7rem;">@u.DES_TIPO_UNIDAD_COMERCIAL · @(u.EstaUbicada ? $"{u.NUM_LONGITUD_ANCHO}×{u.NUM_LONGITUD_LARGO} cm" : "sin ubicar")</div>
+                                    </div>
+                                    @if (!u.EstaUbicada)
+                                    {
+                                        <MudTooltip Text="Colocar en el plano">
+                                            <MudIconButton Icon="@Icons.Material.Filled.AddLocationAlt" Size="Size.Small" Color="Color.Primary" OnClick="@(() => Colocar(u))" />
+                                        </MudTooltip>
+                                    }
+                                </div>
+                            }
+                        }
+                    </div>
+
+                    @{ var s = Seleccionada; }
+                    @if (s is not null && s.EstaUbicada)
+                    {
+                        <MudPaper Elevation="0" Style="border:1px solid var(--line);" Class="pa-2 mt-2">
+                            <MudText Typo="Typo.subtitle2">@s.NUM_UNIDAD_COMERCIAL · @s.DES_UNIDAD_COMERCIAL</MudText>
+                            <div class="d-flex gap-2 mt-1">
+                                <MudNumericField T="int?" Label="Superior (cm)" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true"
+                                                 Value="@s.NUM_POSICION_SUPERIOR" ValueChanged="@(v => Editar(s, v, null, null, null))" />
+                                <MudNumericField T="int?" Label="Izquierda (cm)" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true"
+                                                 Value="@s.NUM_POSICION_IZQUIERDA" ValueChanged="@(v => Editar(s, null, v, null, null))" />
+                            </div>
+                            <div class="d-flex gap-2 mt-2">
+                                <MudNumericField T="int?" Label="Largo (cm)" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true"
+                                                 Value="@s.NUM_LONGITUD_LARGO" ValueChanged="@(v => Editar(s, null, null, v, null))" />
+                                <MudNumericField T="int?" Label="Ancho (cm)" Variant="Variant.Outlined" Margin="Margin.Dense" HideSpinButtons="true"
+                                                 Value="@s.NUM_LONGITUD_ANCHO" ValueChanged="@(v => Editar(s, null, null, null, v))" />
+                            </div>
+                            <MudButton Class="mt-2" Size="Size.Small" Variant="Variant.Text" Color="Color.Error" StartIcon="@Icons.Material.Filled.WrongLocation"
+                                       OnClick="@(() => Quitar(s))">Quitar del plano</MudButton>
+                        </MudPaper>
+                    }
+                </div>
+
+                <div class="kx-pl-der">
+                    <div @ref="_planoRef" class="kx-pl-plano" tabindex="0" data-plano-teclado="1" @onkeydown="OnTecla" @onkeydown:preventDefault="true" style="@($"overflow:auto;{AltoMax}border:1px solid var(--line);border-radius:4px;outline:none;")">
+                        <svg @ref="_svg" viewBox="@($"0 0 {AnchoCm} {LargoCm}")"
+                             style="@($"width:{Inv(_zoom * 100)}%;max-width:none;display:block;touch-action:none;user-select:none;")"
+                             @onpointermove="OnPointerMove" @onpointerup="OnPointerUp" @onpointercancel="OnPointerUp"
+                             @onpointerdown="@(() => _sel = null)">
+                            <image href="@PlanoSrc" x="0" y="0" width="@AnchoCm" height="@LargoCm" preserveAspectRatio="none" style="pointer-events:none;" />
+                            @foreach (var u in _unidades.Where(x => x.EstaUbicada))
+                            {
+                                var n = u.NUM_UNIDAD_COMERCIAL ?? 0;
+                                var sel = !_vista && _sel == n;
+                                var cruza = !_vista && Cruza(u);
+                                var col = cruza ? "#dc2626" : ColorUnidad(u);
+                                var x = u.NUM_POSICION_IZQUIERDA!.Value; var y = u.NUM_POSICION_SUPERIOR!.Value;
+                                var w = u.NUM_LONGITUD_ANCHO!.Value; var h = u.NUM_LONGITUD_LARGO!.Value;
+                                var nombre = string.IsNullOrWhiteSpace(u.DES_UNIDAD_COMERCIAL) ? n.ToString() : u.DES_UNIDAD_COMERCIAL.Trim();
+                                var fs = TamanoEtiqueta(nombre, w, h);
+                                <g @onpointerdown="@(e => IniciarArrastre(e, u, false))" @onpointerdown:stopPropagation="true" @ondblclick="@(() => QuitarConPregunta(u))"
+                                   @onpointerenter="@(e => MostrarFichaUnidad(u, e))" @onpointerleave="OcultarFicha" style="@(_vista ? "cursor:default;" : "cursor:move;")">
+                                    @* Con imagen, la unidad se dibuja con SU imagen en su posición y tamaño; el contorno (rojo si se cruza) y la selección siguen visibles. *@
+                                    @if (u.IMG_PICTURE is { Length: > 0 } img)
+                                    {
+                                        <image href="@($"data:image/png;base64,{Convert.ToBase64String(img)}")" x="@x" y="@y" width="@w" height="@h" preserveAspectRatio="none" style="pointer-events:none;" />
+                                    }
+                                    <rect x="@x" y="@y" width="@w" height="@h" rx="@(u.IMG_PICTURE is { Length: > 0 } ? 0 : u.FLG_MESA ? Math.Min(w, h) / 2 : 6)"
+                                          fill="@(u.IMG_PICTURE is { Length: > 0 } ? (sel ? col : "transparent") : col)" fill-opacity="@(u.IMG_PICTURE is { Length: > 0 } ? "0.18" : _vista ? "0.9" : sel ? "0.55" : "0.35")" stroke="@col" stroke-width="@(sel ? 5 : 3)" vector-effect="non-scaling-stroke" />
+                                    @if (!(u.FLG_LOCKER && _casilleros.ContainsKey(n)))
+                                    {
+                                        @Etiqueta(x + w / 2.0, y + h / 2.0, fs, nombre)
+                                    }
+                                    @* Locker con casilleros: el rectángulo se divide en filas x columnas y cada bloque lleva su código.
+                                       Fila 1 arriba, columna 1 a la izquierda. *@
+                                    @if (u.FLG_LOCKER && _casilleros.TryGetValue(n, out var cas) && cas.Count > 0)
+                                    {
+                                        var nf = cas.Max(k => k.NUM_FILA); var nc = cas.Max(k => k.NUM_COLUMNA);
+                                        var cw = (double)w / nc; var ch = (double)h / nf;
+                                        var fsc = Math.Max(6, Math.Min(Math.Min(cw, ch) * 0.34, 28));
+                                        foreach (var k in cas)
+                                        {
+                                            <rect x="@Inv(x + (k.NUM_COLUMNA - 1) * cw)" y="@Inv(y + (k.NUM_FILA - 1) * ch)" width="@Inv(cw)" height="@Inv(ch)" fill="none" stroke="@col" stroke-width="1.5" vector-effect="non-scaling-stroke" style="pointer-events:none;" />
+                                            @if (_zoom >= 1.0 || cas.Count <= 24)
+                                            {
+                                                @Etiqueta(x + (k.NUM_COLUMNA - 0.5) * cw, y + (k.NUM_FILA - 0.5) * ch, fsc, (k.DES_SUB_UNIDAD_COMERCIAL ?? k.COD_SUB_UNIDAD_COMERCIAL.ToString()))
+                                            }
+                                        }
+                                    }
+                                </g>
+                                @if (sel)
+                                {
+                                    var lado = Math.Max(14, Math.Min(Math.Min(w, h) * 0.25, 40));
+                                    <rect x="@(x + w - lado)" y="@(y + h - lado)" width="@lado" height="@lado" fill="#fff" stroke="@col" stroke-width="3" vector-effect="non-scaling-stroke"
+                                          style="cursor:nwse-resize;" @onpointerdown="@(e => IniciarArrastre(e, u, true))" @onpointerdown:stopPropagation="true" />
+                                }
+                            }
+                        </svg>
+                    </div>
+                    <MudText Class="mono mt-1" Style="opacity:.55;font-size:.75rem;">
+                        Plano de @_zona.VAL_ANCHO_METROS?.ToString("0.##") × @_zona.VAL_LARGO_METROS?.ToString("0.##") m. Arrastra una unidad para moverla y el cuadrito de su esquina inferior derecha para cambiar su tamaño (se ajusta de a @Paso cm).
+                        Las unidades en rojo se cruzan con otra y no se pueden guardar. Con una unidad elegida, las flechas del teclado la mueven de a 5 cm y Shift + flechas de a 1 cm.
+                    </MudText>
+                </div>
+            </div>
+        }
+        </div>
+
+        @* FICHA de la unidad al pasar el puntero (en el plano y en el panel), con el mismo formato que la ficha del diagrama de estructura (barra lateral, chip del tipo,
+           título, código, filas y total). En el plano se pega al COSTADO de la unidad (derecha o, si no hay lugar, izquierda); en el panel, junto al puntero. No recibe el mouse. *@
+        @if (FichaActual is { } f)
+        {
+            <div class="kx-ficha" style="@($"{_fichaPos}--fc:{ColorUnidad(f)};")">
+                <div class="kx-ficha-cab">
+                    <span class="kx-ficha-tipo">@(string.IsNullOrWhiteSpace(f.DES_TIPO_UNIDAD_COMERCIAL) ? "Unidad" : f.DES_TIPO_UNIDAD_COMERCIAL)</span>
+                    @if (Cruza(f)) { <span class="kx-ficha-aviso">Se cruza</span> }
+                </div>
+                @if (f.IMG_PICTURE is { Length: > 0 } fi)
+                {
+                    <img src="@($"data:image/png;base64,{Convert.ToBase64String(fi)}")" alt="" class="kx-ficha-img" />
+                }
+                <div class="kx-ficha-titulo">@f.DES_UNIDAD_COMERCIAL</div>
+                <div class="kx-ficha-cod">N° @f.NUM_UNIDAD_COMERCIAL</div>
+                <div class="kx-ficha-filas">
+                    <div class="kx-ficha-fila"><span class="kx-ficha-et">Zona</span><span class="kx-ficha-val">@NombreZona(f.COD_ZONIFICACION ?? "")</span></div>
+                    @if (f.EstaUbicada)
+                    {
+                        <div class="kx-ficha-fila"><span class="kx-ficha-et">Medidas</span><span class="kx-ficha-val">@f.NUM_LONGITUD_ANCHO × @f.NUM_LONGITUD_LARGO cm</span></div>
+                        <div class="kx-ficha-fila"><span class="kx-ficha-et">Posición</span><span class="kx-ficha-val">@f.NUM_POSICION_IZQUIERDA , @f.NUM_POSICION_SUPERIOR</span></div>
+                    }
+                    else
+                    {
+                        <div class="kx-ficha-fila"><span class="kx-ficha-et">En el plano</span><span class="kx-ficha-val">Sin ubicar</span></div>
+                    }
+                    @if (f.FLG_LOCKER && _casilleros.TryGetValue(f.NUM_UNIDAD_COMERCIAL ?? 0, out var cas) && cas.Count > 0)
+                    {
+                        <div class="kx-ficha-fila"><span class="kx-ficha-et">Casilleros</span><span class="kx-ficha-val">@cas.Max(k => k.NUM_FILA) × @cas.Max(k => k.NUM_COLUMNA)</span></div>
+                    }
+                    @if (!string.IsNullOrEmpty(f.DES_ESTADO))
+                    {
+                        <div class="kx-ficha-fila"><span class="kx-ficha-et">Estado</span><span class="kx-ficha-val">@f.DES_ESTADO</span></div>
+                    }
+                </div>
+                @if (f.CAN_CAPACIDAD is not null)
+                {
+                    <div class="kx-ficha-total"><span>Capacidad</span><span>@f.CAN_CAPACIDAD @f.COD_UNIDAD_MEDIDA</span></div>
+                }
+            </div>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton StartIcon="@(_vista ? Icons.Material.Filled.Edit : Icons.Material.Filled.Visibility)" Variant="Variant.Outlined" Color="Color.Primary" data-accion="vista-previa" OnClick="@(() => { _vista = !_vista; _arrastrando = null; })">@(_vista ? "Volver a editar" : "Vista previa (como el POS)")</MudButton>
+        <MudButton StartIcon="@Icons.Material.Filled.Close" OnClick="@(() => MudDialog.Close(DialogResult.Ok(true)))"
+                   Variant="Variant.Filled" Style="@EstilosBoton.Cancelar">Cerrar</MudButton>
+        <MudButton StartIcon="@Icons.Material.Filled.Save" Variant="Variant.Filled" Color="Color.Primary"
+                   Disabled="@(_cambios.Count == 0 || _guardando || _unidades.Any(Cruza))" OnClick="Guardar">
+            Guardar@(_cambios.Count > 0 ? $" ({_cambios.Count})" : "")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public string? SucursalInicial { get; set; }
+    [Parameter] public string? ZonificacionInicial { get; set; }
+    [Parameter] public short? UnidadInicial { get; set; }
+    /// <summary>Abrir ya a pantalla completa (la ficha Plano del Local y el POS lo abren asi).</summary>
+    [Parameter] public bool Completa { get; set; }
+
+    private const int Paso = 5;
+    private DotNetObjectReference<ComercialUnidadesComercialesPlanoDialog>? _ref;
+    private bool _jsAvisado;
+
+    // ficha al pasar el puntero: unidad y su posición en pantalla (_fichaPos = "left:..;top:..;" o "right:..;top:..;")
+    private short? _hover;
+    private string _fichaPos = "";
+    private UnidadModel? FichaActual => _hover is short n && _arrastrando is null ? _unidades.FirstOrDefault(u => u.NUM_UNIDAD_COMERCIAL == n) : null;
+    private void OcultarFicha() => _hover = null;
+
+    /// <summary>En el panel: junto al puntero.</summary>
+    private void MostrarFicha(short n, PointerEventArgs e)
+    {
+        if (e.Buttons != 0) return;
+        _hover = n;
+        _fichaPos = PosicionFicha(e.ClientX + 6, e.ClientY + 6, 0, 0, 1280, 800, junto: false);
+    }
+
+    /// <summary>En el plano: pegada al costado de la unidad. Se mide el rectángulo real de la unidad en pantalla (el SVG escala con el zoom y la ventana).</summary>
+    private async Task MostrarFichaUnidad(UnidadModel u, PointerEventArgs e)
+    {
+        if (e.Buttons != 0 || u.NUM_UNIDAD_COMERCIAL is not short n || !u.EstaUbicada) { if (e.Buttons == 0 && u.NUM_UNIDAD_COMERCIAL is short m) { _hover = m; _fichaPos = PosicionFicha(e.ClientX + 6, e.ClientY + 6, 0, 0, 1280, 800, junto: false); } return; }
+        try
+        {
+            var mod = await ModuloAsync();
+            var r = mod is null ? null : await mod.InvokeAsync<double[]?>("rectElemento", _svg);
+            if (r is { Length: >= 6 } && r[2] > 0 && r[3] > 0)
+            {
+                var ux = r[0] + u.NUM_POSICION_IZQUIERDA!.Value / (double)AnchoCm * r[2];
+                var uy = r[1] + u.NUM_POSICION_SUPERIOR!.Value / (double)LargoCm * r[3];
+                var uw = u.NUM_LONGITUD_ANCHO!.Value / (double)AnchoCm * r[2];
+                var uh = u.NUM_LONGITUD_LARGO!.Value / (double)LargoCm * r[3];
+                _hover = n;
+                _fichaPos = PosicionFicha(ux, uy, uw, uh, r[4], r[5], junto: true);
+                return;
+            }
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialUnidadesComercialesPlanoDialog), nameof(MostrarFichaUnidad)); }
+        _hover = n; _fichaPos = PosicionFicha(e.ClientX + 6, e.ClientY + 6, 0, 0, 1280, 800, junto: false);
+    }
+
+    private const double AnchoFicha = 260, AltoFicha = 250, Separacion = 6;
+
+    /// <summary>Estilo de posición de la ficha. junto=true: al costado del rectángulo (x,y,ancho,alto) de la unidad — a la derecha, y si no cabe, a la izquierda, alineada a su borde superior;
+    /// junto=false: esquina superior izquierda en (x,y). Siempre dentro de la ventana.</summary>
+    public static string PosicionFicha(double x, double y, double ancho, double alto, double anchoVentana, double altoVentana, bool junto)
+    {
+        var top = Math.Clamp(y, 4, Math.Max(4, altoVentana - AltoFicha));
+        var T = top.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+        if (!junto)
+        {
+            var l = Math.Min(x, anchoVentana - AnchoFicha - 4);
+            return $"left:{Math.Max(4, l).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)}px;top:{T}px;";
+        }
+        if (x + ancho + Separacion + AnchoFicha <= anchoVentana)
+            return $"left:{(x + ancho + Separacion).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)}px;top:{T}px;";
+        // a la izquierda de la unidad: anclada por su borde derecho para que quede pegada aunque la ficha sea más angosta
+        return $"right:{Math.Max(4, anchoVentana - x + Separacion).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)}px;top:{T}px;";
+    }
+
+    private bool _completa;
+    /// <summary>Vista previa: el plano tal como lo ve el cajero en el POS, sin selección ni manejadores y sin poder editar.</summary>
+    private bool _vista;
+    /// <summary>Alto máximo del panel y del plano: normal 68vh; en pantalla completa, todo lo que deja el diálogo (menos título, combos, pie y botones).</summary>
+    private string AltoMax => _completa ? "" : "max-height:68vh;";   // en pantalla completa el alto lo da el flex del diálogo (estilos de arriba)
+    private Microsoft.AspNetCore.Components.ElementReference _planoRef, _panelRef;
+
+    /// <summary>Expande el diálogo a pantalla completa (o lo vuelve a su tamaño). El plano y el panel crecen con él.</summary>
+    private Task AlternarPantallaCompleta()
+    {
+        _completa = !_completa;
+        MudDialog.SetOptions(new DialogOptions { FullScreen = _completa, MaxWidth = _completa ? null : MaxWidth.ExtraLarge, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Se suelta una unidad del panel sobre el plano (la llama planoEditor.js): queda CENTRADA en el punto soltado (ajustada a la cuadrícula de 5 cm y dentro del plano),
+    /// con el tamaño que ya tenía o el usual de su clase. Si ya estaba ubicada, se reubica ahí. Si se cruza con otra queda en rojo hasta acomodarla; nada se guarda hasta pulsar Guardar.</summary>
+    [JSInvokable]
+    public async Task SoltarUnidad(short num, double clientX, double clientY)
+    {
+        if (_unidades.FirstOrDefault(x => x.NUM_UNIDAD_COMERCIAL == num) is not { } u) return;
+        if (await PuntoCmAsync(clientX, clientY) is not (double px, double py)) return;
+        var (h0, w0) = TamanoPorDefecto(u);
+        var h = Math.Min(u.NUM_LONGITUD_LARGO is > 0 ? u.NUM_LONGITUD_LARGO.Value : h0, LargoCm);
+        var w = Math.Min(u.NUM_LONGITUD_ANCHO is > 0 ? u.NUM_LONGITUD_ANCHO.Value : w0, AnchoCm);
+        Poner(u, CentrarEn(py, h, LargoCm), CentrarEn(px, w, AnchoCm), h, w);
+        _sel = num;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>Posición (cm) para que un lado de <paramref name="tam"/> quede centrado en <paramref name="punto"/>, ajustada al paso y dentro de 0..<paramref name="total"/>.</summary>
+    public static int CentrarEn(double punto, int tam, int total)
+    {
+        var inicio = (int)Math.Round((punto - tam / 2.0) / Paso) * Paso;
+        return Math.Clamp(inicio, 0, Math.Max(0, total - tam));
+    }
+
+    /// <summary>Doble clic sobre una unidad ubicada: pregunta y, si se confirma, la saca del plano (queda pendiente hasta pulsar Guardar).</summary>
+    private async Task QuitarConPregunta(UnidadModel u)
+    {
+        if (_vista) return;
+        _arrastrando = null;
+        var ok = await DialogService.ShowMessageBox("Quitar del plano", $"¿Quitar «{u.NUM_UNIDAD_COMERCIAL} · {u.DES_UNIDAD_COMERCIAL}» del plano? Queda sin ubicar; se confirma al pulsar Guardar.",
+            yesText: "Quitar", cancelText: "Cancelar");
+        if (ok != true) return;
+        Quitar(u);
+        if (_sel == u.NUM_UNIDAD_COMERCIAL) _sel = null;
+        StateHasChanged();
+    }
+    private List<ComboboxItem> _sucursales = new(), _zonas = new();
+    private string? _codSucursal, _codZonificacion;
+    private string? _codPlano;   // zonificación cuyo plano se usa (la elegida o su zona padre más cercana con plano)
+    private ZonaModel? _zona;
+    private List<UnidadModel> _unidades = new();
+    // casilleros de cada locker de la zonificación (para dibujar cada bloque fila x columna dentro del plano)
+    private readonly Dictionary<short, List<ComercialSubUnidad>> _casilleros = new();
+    private readonly HashSet<short> _cambios = new();
+    private short? _sel;
+    private bool _cargando, _guardando;
+    private double _zoom = 1;
+    private Microsoft.AspNetCore.Components.ElementReference _svg;
+    private IJSObjectReference? _modulo;
+
+    // gesto de arrastre/redimensionado en curso
+    private short? _arrastrando;
+    private bool _redim;
+    private double _px0, _py0;
+    private int _x0, _y0, _w0, _h0;
+
+    // metros (con decimales: 12,5 m) a centímetros enteros, igual que el servidor (ROUND(metros × 100))
+    private int AnchoCm => MetrosACm(_zona?.VAL_ANCHO_METROS);
+    private int LargoCm => MetrosACm(_zona?.VAL_LARGO_METROS);
+    public static int MetrosACm(decimal? metros) => (int)Math.Round((metros ?? 0m) * 100m, MidpointRounding.AwayFromZero);
+    private string PlanoSrc => _zona?.IMG_PLANO is { Length: > 0 } img ? $"data:image/png;base64,{Convert.ToBase64String(img)}" : "";
+    private UnidadModel? Seleccionada => _sel is short n ? _unidades.FirstOrDefault(u => u.NUM_UNIDAD_COMERCIAL == n) : null;
+    /// <summary>Tamaño (cm del plano) del nombre de la unidad: cabe en el ancho del rectángulo (≈0,62 del tamaño por carácter), sin pasar de un tercio de su alto ni de 60,
+    /// y con un mínimo legible de 8 (si el nombre no cabe en una unidad muy chica, sobresale en vez de volverse invisible).</summary>
+    public static double TamanoEtiqueta(string nombre, double ancho, double alto)
+    {
+        var porAncho = ancho * 0.94 / (Math.Max(1, nombre.Length) * 0.62);
+        return Math.Max(8, Math.Min(Math.Min(porAncho, alto * 0.34), 60));
+    }
+
+    /// <summary>Texto centrado del plano. Va como marcado porque la etiqueta &lt;text&gt; de SVG choca con la de Razor dentro de bloques de código.</summary>
+    private static MarkupString Etiqueta(double x, double y, double tam, string texto)
+        => new($"<text x=\"{Inv(x)}\" y=\"{Inv(y)}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{Inv(tam)}\" font-weight=\"700\" fill=\"#111\" stroke=\"#fff\" stroke-width=\"{Inv(Math.Max(1, tam * 0.18))}\" paint-order=\"stroke\" stroke-linejoin=\"round\" style=\"pointer-events:none;\">{System.Net.WebUtility.HtmlEncode(texto)}</text>");
+
+    /// <summary>"003 - SALON PRINCIPAL" a partir del combo de zonas de la sucursal; si no está, solo el código.</summary>
+    private string NombreZona(string cod)
+        => string.IsNullOrEmpty(cod) ? "(sin zona)" : _zonas.FirstOrDefault(z => z.Id == cod) is { } z ? $"{z.Id} - {z.Texto}" : cod;
+
+    private static string Inv(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+
+    /// <summary>Color por clase de unidad: mesa azul, stand naranja, locker verde, otras gris.</summary>
+    private static string ColorUnidad(UnidadModel u) => u.FLG_MESA ? "#2563eb" : u.FLG_STAND ? "#d97706" : u.FLG_LOCKER ? "#16a34a" : u.FLG_HABITACION ? "#9333ea" : u.FLG_STORAGE ? "#0e7490" : "#64748b";
+
+    protected override async Task OnInitializedAsync()
+    {
+        _completa = Completa;
+        _sucursales = await CargarCombo(ApiRoutes.Estandar.SucursalesCombobox);
+        if (!string.IsNullOrWhiteSpace(SucursalInicial))
+        {
+            _codSucursal = SucursalInicial;
+            _zonas = await CargarCombo($"{ApiRoutes.Zonificacion.Zonificaciones}/combobox/{Uri.EscapeDataString(SucursalInicial)}");
+            if (!string.IsNullOrWhiteSpace(ZonificacionInicial))
+            {
+                _codZonificacion = ZonificacionInicial;
+                _sel = UnidadInicial;
+                await CargarZonaAsync();
+            }
+        }
+    }
+
+    private async Task OnSucursalChanged(string? val)
+    {
+        if (!await ConfirmarDescarteAsync()) return;
+        _codSucursal = string.IsNullOrWhiteSpace(val) ? null : val;
+        _codZonificacion = null; _zona = null; _unidades = new(); _cambios.Clear(); _sel = null;
+        _zonas = _codSucursal is null ? new() : await CargarCombo($"{ApiRoutes.Zonificacion.Zonificaciones}/combobox/{Uri.EscapeDataString(_codSucursal)}");
+    }
+
+    private async Task OnZonificacionChanged(string? val)
+    {
+        if (!await ConfirmarDescarteAsync()) return;
+        _codZonificacion = string.IsNullOrWhiteSpace(val) ? null : val;
+        _sel = null;
+        await CargarZonaAsync();
+    }
+
+    /// <summary>Cambiar de plano con ubicaciones sin guardar las perdería: se avisa antes.</summary>
+    private async Task<bool> ConfirmarDescarteAsync()
+    {
+        if (_cambios.Count == 0) return true;
+        var ok = await DialogService.ShowMessageBox("Cambios sin guardar", $"Hay {_cambios.Count} unidad(es) con cambios sin guardar. Si continúas se pierden.",
+            yesText: "Descartar y continuar", cancelText: "Quedarme");
+        if (ok != true) return false;
+        _cambios.Clear();
+        return true;
+    }
+
+    private async Task CargarZonaAsync()
+    {
+        _zona = null; _codPlano = null; _unidades = new(); _cambios.Clear();
+        if (string.IsNullOrWhiteSpace(_codSucursal) || string.IsNullOrWhiteSpace(_codZonificacion)) return;
+        _cargando = true;
+        try
+        {
+            // el plano es el de la zona padre más cercana que lo tiene: ahí se ubican las unidades de esta zona y de todas las zonas que cuelgan de ella
+            var rp = await Http.GetFromJsonAsync<ApiResponse<string>>(ApiRoutes.Comercial.UnidadesComercialesZonaPlano(_codSucursal, _codZonificacion));
+            _codPlano = string.IsNullOrWhiteSpace(rp?.Data) ? _codZonificacion : rp!.Data;
+            _zona = await Http.SafeGetAsync<ZonaModel>($"{ApiRoutes.Zonificacion.Zonificaciones}/{Uri.EscapeDataString(_codSucursal)}/{Uri.EscapeDataString(_codPlano)}");
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<UnidadModel>>>(ApiRoutes.Comercial.UnidadesComercialesPorZona(_codSucursal, _codPlano));
+            _unidades = r?.Data ?? new();
+            _casilleros.Clear();
+            foreach (var l in _unidades.Where(x => x.FLG_LOCKER && x.NUM_UNIDAD_COMERCIAL is not null))
+            {
+                var c = await Http.GetFromJsonAsync<ApiResponse<List<ComercialSubUnidad>>>(ApiRoutes.Comercial.UnidadesComercialesCasilleros(l.NUM_UNIDAD_COMERCIAL!.Value));
+                if (c?.Data is { Count: > 0 } lista) _casilleros[l.NUM_UNIDAD_COMERCIAL!.Value] = lista;
+            }
+        }
+        catch (Exception ex)
+        {
+            await ErrorLog.LogAsync(ex, nameof(ComercialUnidadesComercialesPlanoDialog), nameof(CargarZonaAsync));
+            await ErrorDialogHelper.MostrarMensajeAsync(ex.Message, DialogService, nameof(ComercialUnidadesComercialesPlanoDialog));
+        }
+        finally { _cargando = false; }
+    }
+
+    // ───────────── edición local (nada se guarda hasta pulsar Guardar) ─────────────
+
+    private static (int largo, int ancho) TamanoPorDefecto(UnidadModel u)
+        => u.FLG_STAND ? (200, 200) : u.FLG_LOCKER ? (50, 50) : (100, 100);
+
+    /// <summary>Coloca la unidad en el primer hueco libre del plano (recorriendo en filas de a 50 cm), con el tamaño usual de su clase.</summary>
+    private void Colocar(UnidadModel u)
+    {
+        var (h, w) = TamanoPorDefecto(u);
+        h = Math.Min(h, LargoCm); w = Math.Min(w, AnchoCm);
+        var ocupados = _unidades.Where(o => o != u && o.EstaUbicada)
+            .Select(o => (o.NUM_POSICION_IZQUIERDA!.Value, o.NUM_POSICION_SUPERIOR!.Value, o.NUM_LONGITUD_ANCHO!.Value, o.NUM_LONGITUD_LARGO!.Value));
+        if (Geometria.PrimerHueco(LargoCm, AnchoCm, h, w, ocupados) is var (sup, izq))
+            Poner(u, sup, izq, h, w);
+        else
+        {
+            // sin hueco libre: se coloca en la esquina y se marca en rojo para que se acomode a mano
+            Poner(u, 0, 0, h, w);
+            Snackbar.Add("No hay un hueco libre del tamaño de la unidad: acomódala a mano.", Severity.Warning);
+        }
+        _sel = u.NUM_UNIDAD_COMERCIAL;
+    }
+
+    /// <summary>Coloca de una vez TODAS las unidades que faltan (de todas las zonas del plano), cada una en el primer hueco libre con el tamaño usual de su clase.
+    /// Después se acomodan arrastrando; nada se guarda hasta pulsar Guardar.</summary>
+    private void ColocarTodas()
+    {
+        var sinUbicar = _unidades.Where(u => !u.EstaUbicada).OrderBy(u => u.NUM_UNIDAD_COMERCIAL).ToList();
+        var sinHueco = 0;
+        foreach (var u in sinUbicar)
+        {
+            var (h, w) = TamanoPorDefecto(u);
+            h = Math.Min(h, LargoCm); w = Math.Min(w, AnchoCm);
+            var ocupados = _unidades.Where(o => o != u && o.EstaUbicada)
+                .Select(o => (o.NUM_POSICION_IZQUIERDA!.Value, o.NUM_POSICION_SUPERIOR!.Value, o.NUM_LONGITUD_ANCHO!.Value, o.NUM_LONGITUD_LARGO!.Value));
+            if (Geometria.PrimerHueco(LargoCm, AnchoCm, h, w, ocupados) is var (sup, izq)) Poner(u, sup, izq, h, w);
+            else { Poner(u, 0, 0, h, w); sinHueco++; }
+        }
+        Snackbar.Add(sinHueco == 0 ? $"{sinUbicar.Count} unidades colocadas. Acomódalas arrastrando y pulsa Guardar."
+                                    : $"{sinUbicar.Count} unidades colocadas; {sinHueco} no tenían hueco libre y quedaron en rojo en la esquina: acomódalas a mano.",
+                     sinHueco == 0 ? Severity.Success : Severity.Warning);
+    }
+
+    private void Poner(UnidadModel u, int sup, int izq, int largo, int ancho)
+    {
+        u.NUM_POSICION_SUPERIOR = sup; u.NUM_POSICION_IZQUIERDA = izq; u.NUM_LONGITUD_LARGO = largo; u.NUM_LONGITUD_ANCHO = ancho;
+        if (u.NUM_UNIDAD_COMERCIAL is short n) _cambios.Add(n);
+    }
+
+    /// <summary>Edición desde los campos numéricos: solo se cambia el valor que llegó (los demás vienen null).</summary>
+    private void Editar(UnidadModel u, int? sup, int? izq, int? largo, int? ancho)
+    {
+        var s = sup ?? u.NUM_POSICION_SUPERIOR ?? 0; var i = izq ?? u.NUM_POSICION_IZQUIERDA ?? 0;
+        var l = largo ?? u.NUM_LONGITUD_LARGO ?? 1; var a = ancho ?? u.NUM_LONGITUD_ANCHO ?? 1;
+        Poner(u, Math.Max(0, s), Math.Max(0, i), Math.Max(1, l), Math.Max(1, a));
+    }
+
+    private void Quitar(UnidadModel u)
+    {
+        u.NUM_POSICION_SUPERIOR = u.NUM_POSICION_IZQUIERDA = u.NUM_LONGITUD_LARGO = u.NUM_LONGITUD_ANCHO = null;
+        if (u.NUM_UNIDAD_COMERCIAL is short n) _cambios.Add(n);
+    }
+
+    private static bool Solapa(int x, int y, int w, int h, UnidadModel o)
+        => Geometria.Solapa(x, y, w, h, o.NUM_POSICION_IZQUIERDA!.Value, o.NUM_POSICION_SUPERIOR!.Value, o.NUM_LONGITUD_ANCHO!.Value, o.NUM_LONGITUD_LARGO!.Value);
+
+    /// <summary>Geometría del plano en centímetros, sin estado (se prueba aparte). Misma regla que valida el servidor.</summary>
+    public static class Geometria
+    {
+        /// <summary>Dos rectángulos se cruzan si comparten área: tocarse por el borde NO cuenta.</summary>
+        public static bool Solapa(int x1, int y1, int w1, int h1, int x2, int y2, int w2, int h2)
+            => x2 < x1 + w1 && x1 < x2 + w2 && y2 < y1 + h1 && y1 < y2 + h2;
+
+        /// <summary>Movimiento fino con el teclado: flecha = 5 cm, Shift + flecha = 1 cm; nunca saca la unidad del plano. null si la tecla no es una flecha.</summary>
+        public static (int X, int Y)? MoverConTeclado(int x, int y, int ancho, int largo, int anchoPlano, int largoPlano, string tecla, bool shift)
+        {
+            var paso = shift ? 1 : 5; int dx = 0, dy = 0;
+            switch (tecla) { case "ArrowLeft": dx = -paso; break; case "ArrowRight": dx = paso; break; case "ArrowUp": dy = -paso; break; case "ArrowDown": dy = paso; break; default: return null; }
+            return (Math.Clamp(x + dx, 0, Math.Max(0, anchoPlano - ancho)), Math.Clamp(y + dy, 0, Math.Max(0, largoPlano - largo)));
+        }
+
+        /// <summary>Primer lugar libre (recorriendo filas de arriba abajo, de izquierda a derecha, cada <paramref name="paso"/> cm) donde cabe un rectángulo
+        /// de ancho×largo sin cruzarse con los ocupados (x, y, ancho, largo). null si no hay hueco.</summary>
+        public static (int Superior, int Izquierda)? PrimerHueco(int largoPlano, int anchoPlano, int largo, int ancho,
+            IEnumerable<(int X, int Y, int W, int H)> ocupados, int paso = 50)
+        {
+            var oc = ocupados.ToList();
+            for (var y = 0; y + largo <= largoPlano; y += paso)
+                for (var x = 0; x + ancho <= anchoPlano; x += paso)
+                    if (!oc.Any(o => Solapa(x, y, ancho, largo, o.X, o.Y, o.W, o.H))) return (y, x);
+            return null;
+        }
+    }
+
+    /// <summary>Se cruza con otra unidad ubicada (tocarse por el borde no cuenta) o se sale del plano: igual que valida el servidor.</summary>
+    private bool Cruza(UnidadModel u)
+    {
+        if (!u.EstaUbicada) return false;
+        var x = u.NUM_POSICION_IZQUIERDA!.Value; var y = u.NUM_POSICION_SUPERIOR!.Value; var w = u.NUM_LONGITUD_ANCHO!.Value; var h = u.NUM_LONGITUD_LARGO!.Value;
+        if (x + w > AnchoCm || y + h > LargoCm) return true;
+        return _unidades.Any(o => o != u && o.EstaUbicada && Solapa(x, y, w, h, o));
+    }
+
+    // ───────────── arrastre ─────────────
+
+    private async Task IniciarArrastre(PointerEventArgs e, UnidadModel u, bool redim)
+    {
+        if (_vista) return;   // la vista previa no edita
+        _sel = u.NUM_UNIDAD_COMERCIAL;
+        _hover = null;   // al empezar a arrastrar o redimensionar la ficha estorba
+        if (await PuntoCmAsync(e.ClientX, e.ClientY) is not (double px, double py)) return;
+        _arrastrando = u.NUM_UNIDAD_COMERCIAL; _redim = redim;
+        _px0 = px; _py0 = py;
+        _x0 = u.NUM_POSICION_IZQUIERDA ?? 0; _y0 = u.NUM_POSICION_SUPERIOR ?? 0; _w0 = u.NUM_LONGITUD_ANCHO ?? 1; _h0 = u.NUM_LONGITUD_LARGO ?? 1;
+        // captura en el <svg>: sin ella el arrastre se corta al salir del lienzo y el pointerup nunca llega
+        try { (await ModuloAsync())?.InvokeVoidAsync("capturarPuntero", _svg, e.PointerId); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); /* ya se soltó */ }
+    }
+
+    private async Task OnPointerMove(PointerEventArgs e)
+    {
+        if (_arrastrando is not short n || Seleccionada is not { } u || u.NUM_UNIDAD_COMERCIAL != n) return;
+        if (await PuntoCmAsync(e.ClientX, e.ClientY) is not (double px, double py)) return;
+        var dx = (int)Math.Round((px - _px0) / Paso) * Paso;
+        var dy = (int)Math.Round((py - _py0) / Paso) * Paso;
+        if (_redim) Poner(u, u.NUM_POSICION_SUPERIOR!.Value, u.NUM_POSICION_IZQUIERDA!.Value, Math.Clamp(_h0 + dy, Paso, LargoCm - _y0), Math.Clamp(_w0 + dx, Paso, AnchoCm - _x0));
+        else Poner(u, Math.Clamp(_y0 + dy, 0, Math.Max(0, LargoCm - _h0)), Math.Clamp(_x0 + dx, 0, Math.Max(0, AnchoCm - _w0)), _h0, _w0);
+    }
+
+    /// <summary>Movimiento fino con el teclado: flechas = 5 cm, Shift + flechas = 1 cm. Solo mueve la unidad elegida y nunca la saca del plano.</summary>
+    private void OnTecla(KeyboardEventArgs e)
+    {
+        if (_vista || Seleccionada is not { EstaUbicada: true } u) return;
+        if (Geometria.MoverConTeclado(u.NUM_POSICION_IZQUIERDA!.Value, u.NUM_POSICION_SUPERIOR!.Value, u.NUM_LONGITUD_ANCHO!.Value, u.NUM_LONGITUD_LARGO!.Value, AnchoCm, LargoCm, e.Key, e.ShiftKey) is not var (x, y)) return;
+        Poner(u, y, x, u.NUM_LONGITUD_LARGO!.Value, u.NUM_LONGITUD_ANCHO!.Value);
+    }
+
+    private async Task OnPointerUp(PointerEventArgs e)
+    {
+        if (_arrastrando is null) return;
+        _arrastrando = null;
+        try { (await ModuloAsync())?.InvokeVoidAsync("liberarPuntero", _svg, e.PointerId); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); /* ya liberado */ }
+    }
+
+    /// <summary>Punto del puntero en centímetros del plano (planoEditor.js devuelve la posición normalizada 0..1 sobre el viewBox).</summary>
+    private async Task<(double, double)?> PuntoCmAsync(double clientX, double clientY)
+    {
+        try
+        {
+            var m = await ModuloAsync();
+            if (m is null) return null;
+            var p = await m.InvokeAsync<double[]>("puntoNormalizado", _svg, clientX, clientY);
+            return p is { Length: >= 2 } ? (p[0] * AnchoCm, p[1] * LargoCm) : null;
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialUnidadesComercialesPlanoDialog), nameof(PuntoCmAsync)); return null; }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        try
+        {
+            var m = await ModuloAsync();
+            if (m is null) return;
+            _ref ??= DotNetObjectReference.Create(this);
+            // el contenedor del plano existe solo cuando hay plano: se vuelve a enlazar en cada render (el módulo se queda con la última referencia)
+            // el ElementReference solo es válido cuando el plano ya está dibujado (si no, Blazor lanza al serializarlo)
+            var hayPlano = !_cargando && _zona?.IMG_PLANO is { Length: > 0 } && AnchoCm > 0 && LargoCm > 0;
+            await m.InvokeVoidAsync("habilitarArrastreUnidades", _ref, hayPlano ? _planoRef : (object?)null);
+        }
+        catch (Exception ex)
+        {
+            await ErrorLog.LogAsync(ex, nameof(ComercialUnidadesComercialesPlanoDialog), nameof(OnAfterRenderAsync));
+            if (!_jsAvisado)
+            {
+                _jsAvisado = true;
+                Snackbar.Add("El arrastre y la pantalla completa necesitan el planoEditor.js nuevo: súbelo y recarga con Ctrl+F5.", Severity.Warning);
+            }
+        }
+    }
+
+    private async Task<IJSObjectReference?> ModuloAsync()
+        => _modulo ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/planoEditor.js?v=20261123d");   // ?v= para no tomar una copia vieja del módulo desde la caché
+
+    // ───────────── guardar ─────────────
+
+    private async Task Guardar()
+    {
+        _guardando = true;
+        // Varias pasadas: al reacomodar muchas unidades a la vez, una puede caer donde otra todavía está guardada (y se mueve en esta misma tanda).
+        // El servidor valida contra lo ya guardado, así que lo que falla se reintenta mientras alguna pasada logre guardar algo.
+        var fallas = new Dictionary<short, string>();
+        for (var pasada = 0; pasada < 6 && _cambios.Count > 0; pasada++)
+        {
+            fallas.Clear();
+            var guardadasEnLaPasada = 0;
+            foreach (var n in _cambios.OrderBy(x => x).ToList())
+            {
+                var u = _unidades.First(x => x.NUM_UNIDAD_COMERCIAL == n);
+                var cuerpo = new ComercialUnidadesComercialesUbicar
+                {
+                    NUM_UNIDAD_COMERCIAL = n,
+                    NUM_POSICION_SUPERIOR = u.NUM_POSICION_SUPERIOR, NUM_POSICION_IZQUIERDA = u.NUM_POSICION_IZQUIERDA,
+                    NUM_LONGITUD_LARGO = u.NUM_LONGITUD_LARGO, NUM_LONGITUD_ANCHO = u.NUM_LONGITUD_ANCHO
+                };
+                var resp = await Http.PutAsJsonAsync(ApiRoutes.Comercial.UnidadesComercialesUbicar, cuerpo);
+                if (resp.IsSuccessStatusCode) { _cambios.Remove(n); guardadasEnLaPasada++; }
+                else fallas[n] = $"{n} · {u.DES_UNIDAD_COMERCIAL}: {await MensajeAsync(resp)}";
+            }
+            if (guardadasEnLaPasada == 0) break;
+        }
+        _guardando = false;
+        if (_cambios.Count == 0) { Snackbar.Add("Ubicaciones guardadas.", Severity.Success); await CargarZonaAsync(); }
+        else await ErrorDialogHelper.MostrarMensajeAsync("No se pudieron guardar algunas ubicaciones:\n" + string.Join("\n", fallas.Values), DialogService, nameof(ComercialUnidadesComercialesPlanoDialog));
+    }
+
+    private static async Task<string> MensajeAsync(HttpResponseMessage resp)
+    {
+        try
+        {
+            var r = await resp.Content.ReadFromJsonAsync<ApiResponse<object>>();
+            return string.IsNullOrWhiteSpace(r?.Message) ? $"error {(int)resp.StatusCode}" : r!.Message!;
+        }
+        catch { return $"error {(int)resp.StatusCode}"; }
+    }
+
+    private async Task<List<ComboboxItem>> CargarCombo(string ruta)
+    {
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<ComboboxItem>>>(ruta);
+            return r?.Data ?? new();
+        }
+        catch (Exception ex)
+        {
+            await ErrorLog.LogAsync(ex, nameof(ComercialUnidadesComercialesPlanoDialog), nameof(CargarCombo));
+            return new();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _ref?.Dispose();
+        if (_modulo is not null) { try { await _modulo.DisposeAsync(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); /* circuito/pagina cerrados */ } }
+    }
+}

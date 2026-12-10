@@ -86,7 +86,7 @@ public class ErrorLogService
             if (sesion is null) return;
             EnviarEnSegundoPlano(entry);
         }
-        catch { }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
     }
 
     /// <summary>
@@ -115,7 +115,7 @@ public class ErrorLogService
             if (sesion is null) return;
             EnviarEnSegundoPlano(entry);
         }
-        catch { }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
     }
 
     /// <summary>

@@ -6,6 +6,11 @@ namespace KONSolutions.Shared.Models.Comercial;
 /// escrito bien, que es lo que se lee en la pantalla.</summary>
 public class EntidadPurchaseOrder
 {
+    // Grupo / familia / sub familia de producto (script 379). No vienen de los SP de la PO: el panel los trae del endpoint entidades-purchase-orders-producto y se graban por él.
+    public string? COD_GRUPO_PRODUCTO { get; set; } public string? DES_GRUPO_PRODUCTO { get; set; }
+    public string? COD_FAMILIA_PRODUCTO { get; set; } public string? DES_FAMILIA_PRODUCTO { get; set; }
+    public string? COD_SUB_FAMILIA_PRODUCTO { get; set; } public string? DES_SUB_FAMILIA_PRODUCTO { get; set; }
+
     public decimal? COD_ENTIDAD               { get; set; }
     public string NUM_PURCHASE_ORDER          { get; set; } = "";
     public string? COD_DISENO                 { get; set; }
@@ -89,4 +94,17 @@ public class EntidadPurchaseOrderEspecificacionTecnica
     /// <summary>Fila agregada y todavía no grabada. Mientras es true, la especificación se
     /// elige con combo: una vez grabada forma parte de la clave y ya no se cambia.</summary>
     public bool EsNueva { get; set; }
+}
+
+/// <summary>Un ítem técnico (marca, modelo, color, talla...) asignado a una purchase order (script 382). Se manda y se lee por el endpoint entidades-purchase-orders-especificaciones-tecnicas.</summary>
+public class PoEspecificacion
+{
+    public decimal? COD_ENTIDAD { get; set; }
+    public string NUM_PURCHASE_ORDER { get; set; } = "";
+    public string COD_ESPECIFICACION_TECNICA { get; set; } = "";
+    public string? DES_ESPECIFICACION_TECNICA { get; set; }
+    public int? COD_ITEM_TECNICO { get; set; }
+    public string? DES_ITEM_TECNICO { get; set; }
+    public string? DES_COLOR { get; set; }
+    public int? NUM_ORDEN_PRESENTACION { get; set; }
 }

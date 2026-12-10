@@ -51,6 +51,7 @@ builder.Services.AddScoped<EstadoPanelesMovimiento>();
 builder.Services.AddScoped<EtiquetasService>();
 builder.Services.AddScoped<ConfiguracionGeneralService>();
 builder.Services.AddScoped<ConfiguracionUsuarioService>();
+builder.Services.AddScoped<GrillaLayoutService>();
 
 // Botones Estándar
 builder.Services.AddScoped(sp => new CatalogoService<
@@ -130,6 +131,25 @@ builder.Services.AddScoped(sp => new CatalogoService<
     KONSolutions.Shared.Models.Estandar.TablaTipoEstadoDto>(
     sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<AccessLogService>(),
     sp.GetRequiredService<ErrorLogService>(), ApiRoutes.Estandar.TablasTiposEstado, "TABLAS_TIPOS_ESTADO"));
+
+// Tablas x Tipo de Motivo (asocia cada tabla del sistema a un COD_TIPO_MOTIVO)
+builder.Services.AddScoped(sp => new CatalogoService<
+    KONSolutions.Shared.Models.Estandar.TablaTipoMotivo,
+    KONSolutions.Shared.Models.Estandar.TablaTipoMotivoDto>(
+    sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<AccessLogService>(),
+    sp.GetRequiredService<ErrorLogService>(), ApiRoutes.Estandar.TablasTiposMotivo, "TABLAS_TIPOS_MOTIVOS"));
+
+// Tipos de Conceptos Financieros y Conceptos Financieros (módulo padre-hijo, Finanzas)
+builder.Services.AddScoped(sp => new CatalogoService<
+    KONSolutions.Shared.Models.Finanzas.TipoConceptoFinanciero,
+    KONSolutions.Shared.Models.Finanzas.TipoConceptoFinancieroDto>(
+    sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<AccessLogService>(),
+    sp.GetRequiredService<ErrorLogService>(), ApiRoutes.Finanzas.TiposConceptosFinancieros, "TIPOS_CONCEPTOS_FINANCIEROS"));
+builder.Services.AddScoped(sp => new CatalogoService<
+    KONSolutions.Shared.Models.Finanzas.ConceptoFinanciero,
+    KONSolutions.Shared.Models.Finanzas.ConceptoFinancieroDto>(
+    sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<AccessLogService>(),
+    sp.GetRequiredService<ErrorLogService>(), ApiRoutes.Finanzas.ConceptosFinancieros, "CONCEPTOS_FINANCIEROS"));
 
 // Tipos de Cargo Administrativo (maestro)
 builder.Services.AddScoped(sp => new CatalogoService<
@@ -233,6 +253,6 @@ try
         KONSolutions.Web.Services.CultureHelper.Aplicar(storedCulture);
     }
 }
-catch { }
+catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
 
 await host.RunAsync();

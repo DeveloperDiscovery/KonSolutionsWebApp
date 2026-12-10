@@ -1,0 +1,164 @@
+@page "/comercial/unidades-negocio"
+@attribute [Authorize]
+@using Modelo = KONSolutions.Shared.Models.Comercial.ComercialUnidadesNegocio
+@inject ISnackbar Snackbar
+@inject HttpClient Http
+@inject ConfigService ConfigSvc
+@inject IDialogService DialogService
+@inject AccessLogService AccessLog
+@inject ControlCambiosClientService Cambios
+@inject ShortcutService ShortcutSvc
+@implements IDisposable
+@inject ErrorLogService ErrorLog
+
+<PageTitle>Unidades de Negocio · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<div class="d-flex align-center gap-3 mb-4 grid-header-compacto">
+    <div class="grid-header-titulo">
+        <TituloPagina Fallback="Unidades de Negocio" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        <MudText Class="mono" Style="opacity:.5;font-size:.82rem;color:var(--subtitulo-color,#6b6358);">Schema COMERCIAL · @_items.Count registros</MudText>
+    </div>
+    <BarraBusqueda @bind-Value="_search" OnSearch="Load" Placeholder="Buscar unidad de negocio..." DebounceInterval="400" MaxWidth="719px" Class="grid-header-search" />
+    <GridClearFiltersButton OnClear="LimpiarFiltros" HasFilters="@HayFiltros" />
+    <div class="grid-header-divider"></div>
+    <div class="d-flex gap-2">
+        <GridRefreshButton OnRefresh="Load" />
+        <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Header" OnAccion="OnAccionHeader" />
+    </div>
+</div>
+
+<MudPaper Elevation="0" Style="border:1px solid var(--line);">
+    <div data-resizable-grid="unidades-negocio" style="position:relative;">
+    <MudDataGrid T="Modelo" Items="Visibles" Dense="true" Hover="true" Striped="true" Height="100%" FixedHeader="true" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica">
+        <Columns>
+            @foreach (var (col, titulo, ancho) in _cols)
+            {
+                var c = col;
+                <TemplateColumn Sortable="false" Title="@titulo" Width="@ancho">
+                    <HeaderTemplate>
+                        <div class="d-flex align-center gap-1"><EncabezadoOrdenable Texto="@titulo" Activo="@(_ordenCol == c)" Ascendente="_ordenAsc" OnClick="@(() => ToggleOrden(c))" />
+                            <FiltroExcelColumna T="Modelo" ItemsBase="@Base(c)" ValorDe="@(x => Valor(x, c))"
+                                                ValoresActivos="_filtros.GetValueOrDefault(c)" ValoresActivosChanged="@(v => Filtro(c, v))" />
+                        </div>
+                    </HeaderTemplate>
+                    <CellTemplate>@Valor(context.Item, c)</CellTemplate>
+                </TemplateColumn>
+            }
+            <TemplateColumn Title="Acciones" Sortable="false">
+                <CellTemplate>
+                    @{ var item = context.Item; }
+                    <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Grilla" OnAccion="@(b => OnAccionGrilla(item, b))" />
+                </CellTemplate>
+            </TemplateColumn>
+        </Columns>
+        <NoRecordsContent><MudText Class="pa-6 mono" Style="opacity:.5;">Sin registros.</MudText></NoRecordsContent>
+        <PagerContent><MudDataGridPager T="Modelo" /></PagerContent>
+    </MudDataGrid>
+    <div class="grid-resize-handle"></div>
+    </div>
+</MudPaper>
+
+@code {
+    [Parameter] public string CodAplicacion { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+
+    private Func<Task>? _onCambio;
+    private List<Modelo> _items = new();
+    private string _search = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        await AccessLog.LogNavegacionAsync("COMERCIAL", "ComercialUnidadesNegocio");
+        await Load();
+        _onCambio = async () => await InvokeAsync(async () => { await Load(); StateHasChanged(); });
+        Cambios.Suscribir("COMERCIAL.UNIDADES_NEGOCIO", _onCambio);
+        ShortcutSvc.NuevoRequested += OnAtajoNuevo;
+    }
+
+    private async void OnAtajoNuevo() => await InvokeAsync(() => Abrir(null, CrudModo.Create));
+
+    private async Task Load()
+    {
+        try
+        {
+            var ruta = string.IsNullOrWhiteSpace(_search) ? ApiRoutes.Comercial.UnidadesNegocio : $"{ApiRoutes.Comercial.UnidadesNegocio}/search?search={Uri.EscapeDataString(_search)}";
+            var r = await Http.GetFromJsonAsync<KONSolutions.Shared.Common.ApiResponse<List<Modelo>>>(ruta);
+            _items = r?.Data ?? new();
+        }
+        catch (Exception ex)
+        {
+            await ErrorLog.LogAsync(ex, nameof(ComercialUnidadesNegocio), nameof(Load));
+            await ErrorDialogHelper.MostrarAvisoAsync("No se pudo cargar la información. Ver detalle en el log de errores.", DialogService, nameof(ComercialUnidadesNegocio));
+            _items = new();
+        }
+    }
+
+    private Task OnAccionHeader(BotonTreeviewItem b) => b.FLG_ACCION_POST == true ? Abrir(null, CrudModo.Create) : Task.CompletedTask;
+
+    private Task OnAccionGrilla(Modelo item, BotonTreeviewItem b)
+    {
+        if (b.FLG_ACCION_DELETE == true) return Abrir(item, CrudModo.Delete);
+        if (b.FLG_ACCION_PUT    == true) return Abrir(item, CrudModo.Update);
+        if (b.FLG_ACCION_GET    == true) return Abrir(item, CrudModo.Read);
+        return Task.CompletedTask;
+    }
+
+    private async Task Abrir(Modelo? item, CrudModo modo)
+    {
+        var titulo = modo switch
+        {
+            CrudModo.Create => "Nueva unidad de negocio",
+            CrudModo.Delete => $"Eliminar · {item?.DES_UNIDAD_NEGOCIO}",
+            _               => $"Editar · {item?.DES_UNIDAD_NEGOCIO}"
+        };
+        var dlg = await DialogService.ShowAsync<ComercialUnidadesNegocioDialog>(titulo,
+            new DialogParameters { ["Item"] = item, ["Modo"] = modo, ["CodAplicacion"] = CodAplicacion, ["CodOpcionAplicacion"] = CodOpcionAplicacion },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        if ((await dlg.Result) is { Canceled: false }) await Load();
+    }
+
+    // ── estandar de grilla: ordenar, filtro tipo Excel y limpiar filtros (principal)
+    private readonly Dictionary<int, HashSet<string>?> _filtros = new();
+    private int? _ordenCol;
+    private bool _ordenAsc = true;
+    private static readonly (int, string, string)[] _cols = { (0, "N°", "90px"), (1, "Unidad de negocio", ""), (2, "Tipo", ""), (3, "Estado", "") };
+    private static string Valor(Modelo x, int c) => c switch
+    {
+        0 => x.NUM_UNIDAD_NEGOCIO?.ToString() ?? "",
+        1 => x.DES_UNIDAD_NEGOCIO ?? "",
+        2 => string.IsNullOrWhiteSpace(x.DES_TIPO_UNIDAD_NEGOCIO) ? (x.COD_TIPO_UNIDAD_NEGOCIO ?? "") : x.DES_TIPO_UNIDAD_NEGOCIO,
+        3 => x.DES_ESTADO ?? "",
+        _ => ""
+    };
+    private static object Clave(Modelo x, int c) => c switch
+    {
+        0 => (object)(x.NUM_UNIDAD_NEGOCIO ?? 0),
+        _ => Valor(x, c)
+    };
+    private void ToggleOrden(int c) { if (_ordenCol == c) _ordenAsc = !_ordenAsc; else { _ordenCol = c; _ordenAsc = true; } StateHasChanged(); }
+    private List<Modelo> Visibles
+    {
+        get
+        {
+            var l = Aplicar(-1);
+            if (_ordenCol is not int c) return l;
+            return (_ordenAsc ? l.OrderBy(x => Clave(x, c)) : l.OrderByDescending(x => Clave(x, c))).ToList();
+        }
+    }
+    private List<Modelo> Base(int c) => Aplicar(c);
+    private List<Modelo> Aplicar(int excepto)
+    {
+        IEnumerable<Modelo> q = _items;
+        foreach (var (c, v) in _filtros) if (c != excepto && v is not null) q = q.Where(x => v.Contains(Valor(x, c)));
+        return q.ToList();
+    }
+    private void Filtro(int c, HashSet<string>? v) { _filtros[c] = v; StateHasChanged(); }
+    private void LimpiarFiltros() { foreach (var k in _filtros.Keys.ToList()) _filtros[k] = null; StateHasChanged(); }
+    private bool HayFiltros => _filtros.Any(f => f.Value is not null);
+
+    public void Dispose()
+    {
+        Cambios.Desuscribir("COMERCIAL.UNIDADES_NEGOCIO", _onCambio ?? (() => Task.CompletedTask));
+        ShortcutSvc.NuevoRequested -= OnAtajoNuevo;
+    }
+}

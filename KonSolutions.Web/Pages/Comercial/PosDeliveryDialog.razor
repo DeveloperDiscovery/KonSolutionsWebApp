@@ -1,0 +1,75 @@
+@using System.Globalization
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Web.Services
+@inject IJSRuntime JS
+
+@* Ubicacion de entrega de un pedido de delivery: se busca la direccion o se marca en el mapa; el kilometraje se calcula desde la sucursal
+   (linea recta x factor de recorrido) y, si hay internet, tambien por la ruta real (OSRM). El km final se puede ajustar a mano. *@
+<MudDialog>
+    <TitleContent><MudText Typo="Typo.h6" data-titulo="delivery">Ubicación de entrega</MudText></TitleContent>
+    <DialogContent>
+        <MapaUbicacion Latitud="_lat" LatitudChanged="CambioLat" Longitud="_lon" LongitudChanged="CambioLon" Height="300px" />
+        <MudTextField T="string" @bind-Value="_direccion" Label="Dirección / referencia de entrega" Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="300" Class="mt-2" data-campo="direccion-entrega" />
+        @if (Origen.Lat is null || Origen.Lon is null)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2" data-aviso="sin-origen">La sucursal @Origen.Nombre no tiene coordenadas: no se puede calcular el kilometraje automáticamente. Registra su latitud y longitud en Sucursales o escribe los km a mano.</MudAlert>
+        }
+        <div class="d-flex align-center gap-2 mt-2 flex-wrap" data-distancias="1">
+            <MudText Typo="Typo.body2" data-recta="1">@(_recta is { } r ? $"Línea recta × {Factor.ToString("0.##", CultureInfo.InvariantCulture)}: {r.ToString("0.##", CultureInfo.InvariantCulture)} km" : "Marca la ubicación en el mapa")</MudText>
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" Style="@EstilosBoton.Contorno" Disabled="@(_lat is null || _lon is null || Origen.Lat is null || _calculando)" OnClick="CalcularRuta" data-accion="calcular-ruta">@(_calculando ? "Calculando…" : "Calcular ruta")</MudButton>
+            @if (_ruta is { } rr) { <MudText Typo="Typo.body2" data-ruta="1">Por ruta: @rr.ToString("0.##", CultureInfo.InvariantCulture) km</MudText> }
+            else if (_sinRuta) { <MudText Typo="Typo.caption" Style="opacity:.7;" data-aviso="sin-ruta">No se pudo calcular la ruta (sin conexión): se usa la línea recta.</MudText> }
+        </div>
+        <MudNumericField T="decimal?" @bind-Value="_km" Label="Kilometraje a cobrar (km)" Variant="Variant.Outlined" Margin="Margin.Dense" Min="0" Format="0.##" Class="mt-2" data-campo="km-entrega" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Cancel())" Style="@EstilosBoton.Cancelar" data-accion="cancelar-delivery">Cancelar</MudButton>
+        <MudButton Variant="Variant.Filled" Style="@EstilosBoton.Confirmar" Disabled="@(_lat is null || _lon is null || (_km ?? 0) <= 0)" OnClick="Aceptar" data-accion="aceptar-delivery">Aplicar</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    public record Resultado(decimal Lat, decimal Lon, string? Direccion, decimal Km);
+    public record OrigenInfo(decimal? Lat, decimal? Lon, string? Nombre);
+
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public OrigenInfo Origen { get; set; } = new(null, null, null);
+    [Parameter] public decimal Factor { get; set; } = 1.3m;
+    [Parameter] public decimal? Latitud { get; set; }
+    [Parameter] public decimal? Longitud { get; set; }
+    [Parameter] public string? Direccion { get; set; }
+    [Parameter] public decimal? Km { get; set; }
+
+    private decimal? _lat, _lon, _km, _recta, _ruta; private string? _direccion; private bool _calculando, _sinRuta;
+
+    protected override void OnInitialized() { _lat = Latitud; _lon = Longitud; _km = Km; _direccion = Direccion; Recalcular(false); }
+
+    private void CambioLat(decimal? v) { _lat = v; Recalcular(true); }
+    private void CambioLon(decimal? v) { _lon = v; Recalcular(true); }
+
+    private void Recalcular(bool poner)
+    {
+        _ruta = null; _sinRuta = false;
+        _recta = PosReglas.DistanciaKm(Origen.Lat, Origen.Lon, _lat, _lon, Factor);
+        if (poner && _recta is not null) _km = _recta;                       // al mover el punto, el km sugerido es el de la linea recta
+    }
+
+    private async Task CalcularRuta()
+    {
+        if (_lat is null || _lon is null || Origen.Lat is null || Origen.Lon is null) return;
+        _calculando = true; _sinRuta = false; StateHasChanged();
+        try
+        {
+            var km = await JS.InvokeAsync<double?>("mapaUbicacion.rutaKm", (double)Origen.Lat, (double)Origen.Lon, (double)_lat, (double)_lon);
+            if (km is { } k) { _ruta = Math.Round((decimal)k, 2); _km = _ruta; } else _sinRuta = true;
+        }
+        catch { _sinRuta = true; }
+        finally { _calculando = false; }
+    }
+
+    private void Aceptar()
+    {
+        if (_lat is null || _lon is null || (_km ?? 0) <= 0) return;
+        MudDialog.Close(DialogResult.Ok(new Resultado(_lat.Value, _lon.Value, string.IsNullOrWhiteSpace(_direccion) ? null : _direccion.Trim(), _km!.Value)));
+    }
+}

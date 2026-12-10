@@ -1,0 +1,367 @@
+@page "/comercial/pos-dashboard-ventas"
+@attribute [Authorize]
+@using System.Globalization
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Comercial
+@inject HttpClient Http
+@inject ConfigService ConfigSvc
+@inject Blazored.LocalStorage.ILocalStorageService LocalStorage
+
+@*
+    Dashboard de ventas del POS: por dia y turno, por hora, por grupo / familia / subfamilia, forma de pago, mozo, propinas y tipo de pedido.
+    Una venta es un pedido con cobro vigente; importes con IGV incluido, sin la propina (que se muestra aparte). Compara contra el periodo anterior de igual duracion.
+*@
+<PageTitle>Dashboard de ventas · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<style>
+    .dv { --dv-line:var(--line,#dde3ea); --dv-muted:color-mix(in srgb, var(--ink,#16212e) 60%, transparent); --dv-grid:color-mix(in srgb, var(--ink,#16212e) 10%, transparent); }
+    .dv h2 { font-size:15px; margin:0; font-weight:700; }
+    .dv .hint { color:var(--dv-muted); font-size:12px; margin-top:2px; }
+    .dv-filtros { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:flex-end; margin-bottom:12px; }
+    .dv-fg { display:flex; flex-direction:column; gap:4px; min-width:0; }
+    .dv-fg > label { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--dv-muted); font-weight:600; }
+    .dv-chips { display:flex; flex-wrap:wrap; gap:6px; }
+    .dv-chip { border:1px solid var(--dv-line); background:var(--paper,#fff); color:inherit; border-radius:999px; padding:4px 12px; font:inherit; font-size:13px; cursor:pointer; }
+    .dv-chip[aria-pressed="true"] { background:#16405f; color:#fff; border-color:#16405f; font-weight:600; }
+    .dv select, .dv input[type=date] { font:inherit; font-size:13px; padding:5px 8px; border:1px solid var(--dv-line); border-radius:6px; background:var(--paper,#fff); color:inherit; min-width:0; }
+    .dv-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; margin-bottom:12px; }
+    .dv-kpi, .dv-p { background:var(--paper,#fff); border:1px solid var(--dv-line); border-radius:10px; padding:14px 16px; min-width:0; }
+    .dv-kpi .l { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--dv-muted); font-weight:600; }
+    .dv-kpi .v { font-size:26px; font-weight:700; margin:4px 0 2px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .dv-kpi .d { font-size:12px; color:var(--dv-muted); }
+    .dv-up { color:#1f8a4c; font-weight:600; } .dv-down { color:#c0392b; font-weight:600; }
+    .dv-grid { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:12px; }
+    .dv-s4{grid-column:span 4}.dv-s5{grid-column:span 5}.dv-s6{grid-column:span 6}.dv-s7{grid-column:span 7}.dv-s8{grid-column:span 8}
+    @@media (max-width:1000px){ .dv-s4,.dv-s5,.dv-s6,.dv-s7,.dv-s8{grid-column:span 12} }
+    .dv-head { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+    .dv svg text { fill:var(--dv-muted); font-size:11px; }
+    .dv svg .val { fill:currentColor; font-weight:600; paint-order:stroke; stroke:var(--paper,#fff); stroke-width:3px; stroke-linejoin:round; }
+    .dv-leg { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--dv-muted); }
+    .dv-leg i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
+    .dv table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+    .dv th, .dv td { padding:7px 8px; text-align:right; border-bottom:1px solid var(--dv-grid); white-space:nowrap; }
+    .dv th:first-child, .dv td:first-child { text-align:left; white-space:normal; }
+    .dv th { font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--dv-muted); font-weight:600; }
+    .dv-scroll { overflow-x:auto; }
+    .dv-bar { background:var(--dv-grid); border-radius:4px; height:10px; position:relative; flex:1; min-width:60px; }
+    .dv-bar > div { position:absolute; inset:0 auto 0 0; border-radius:4px; }
+    .dv-l0 td { font-weight:600; } .dv-l1 td:first-child { padding-left:28px; } .dv-l2 td:first-child { padding-left:50px; color:var(--dv-muted); }
+    .dv-tog { all:unset; cursor:pointer; display:inline-flex; align-items:center; gap:6px; }
+    .dv-tog:before { content:"▸"; display:inline-block; width:12px; color:var(--dv-muted); transition:transform .15s; }
+    .dv-tog[aria-expanded="true"]:before { transform:rotate(90deg); }
+    .dv-leaf { display:inline-block; width:18px; }
+    .dv-donut { display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+    .dv-list { flex:1; min-width:180px; }
+    .dv-list .r { display:flex; justify-content:space-between; gap:8px; padding:5px 0; border-bottom:1px solid var(--dv-grid); font-variant-numeric:tabular-nums; }
+    .dv-list .r span:first-child { display:flex; align-items:center; gap:6px; min-width:0; }
+    .dv-list i { width:10px; height:10px; border-radius:2px; flex:none; }
+    .dv-pill { display:inline-block; font-size:11px; font-weight:600; padding:1px 8px; border-radius:999px; background:var(--dv-grid); color:var(--dv-muted); }
+    .dv-vacio { padding:24px 0; text-align:center; color:var(--dv-muted); }
+</style>
+
+<div class="dv">
+<div class="d-flex align-center gap-3 mb-2 flex-wrap">
+    <MudText Typo="Typo.h5">Dashboard de ventas</MudText>
+    <MudText Typo="Typo.body2" Style="opacity:.7;" data-rango="1">@RangoTexto</MudText>
+    <MudSpacer />
+    @* zoom propio del dashboard (no el de la aplicacion); se recuerda en este navegador *@
+    <MudIconButton Icon="@Icons.Material.Filled.ZoomOut" Size="Size.Small" Style="color:var(--boton-backcolor,var(--ink));" Disabled="@(_zoom <= PosReglas.ZoomPanelMin + 0.001)" OnClick="@(() => CambiarZoom(-0.1))" title="Alejar el dashboard" data-accion="zoom-menos" />
+    <MudButton Variant="Variant.Text" Size="Size.Small" Style="@EstilosBoton.CancelarPlano" OnClick="@(() => CambiarZoom(null))" title="Volver al 100 %" data-accion="zoom-reset"><span data-zoom="1">@((int)Math.Round(_zoom * 100)) %</span></MudButton>
+    <MudIconButton Icon="@Icons.Material.Filled.ZoomIn" Size="Size.Small" Style="color:var(--boton-backcolor,var(--ink));" Disabled="@(_zoom >= PosReglas.ZoomPanelMax - 0.001)" OnClick="@(() => CambiarZoom(0.1))" title="Acercar el dashboard" data-accion="zoom-mas" />
+</div>
+
+<div style="@($"zoom:{_zoom.ToString("0.##", CultureInfo.InvariantCulture)};")" data-contenido="1" data-zoom-efectivo="@_zoom.ToString("0.##", CultureInfo.InvariantCulture)">
+
+<div class="dv-filtros" data-filtros="1">
+    <div class="dv-fg"><label>Período</label>
+        <div class="dv-chips" data-periodos="1">
+            @foreach (var p in _periodos)
+            {
+                var pp = p;
+                <button type="button" class="dv-chip" aria-pressed="@(_periodo == pp ? "true" : "false")" @onclick="@(() => ElegirPeriodo(pp))" data-periodo="@pp">@pp</button>
+            }
+        </div></div>
+    <div class="dv-fg"><label for="dv-d1">Desde</label><input id="dv-d1" type="date" value="@_desde.ToString("yyyy-MM-dd")" @onchange="@(e => FechaCambio(e.Value, true))" data-campo="desde" /></div>
+    <div class="dv-fg"><label for="dv-d2">Hasta</label><input id="dv-d2" type="date" value="@_hasta.ToString("yyyy-MM-dd")" @onchange="@(e => FechaCambio(e.Value, false))" data-campo="hasta" /></div>
+    <div class="dv-fg"><label>Turno</label>
+        <div class="dv-chips" data-turnos="1">
+            <button type="button" class="dv-chip" aria-pressed="@(_turno == "" ? "true" : "false")" @onclick="@(() => ElegirTurno(""))" data-turno="">Todos</button>
+            @foreach (var t in _turnos)
+            {
+                var tt = t;
+                <button type="button" class="dv-chip" aria-pressed="@(_turno == tt.COD_TURNO ? "true" : "false")" @onclick="@(() => ElegirTurno(tt.COD_TURNO ?? ""))" data-turno="@tt.COD_TURNO" title="@(Hora(tt.HOR_INICIO) + " a " + Hora(tt.HOR_FINAL))">@NombreTurno(tt)</button>
+            }
+        </div></div>
+    <div class="dv-fg"><label for="dv-suc">Sucursal</label>
+        <select id="dv-suc" value="@_sucursal" @onchange="@(async e => { _sucursal = e.Value?.ToString() ?? ""; await CargarAsync(); })" data-campo="sucursal">
+            <option value="">Todas</option>
+            @foreach (var s in _sucursales) { <option value="@s.Id.Trim()">@s.Texto</option> }
+        </select></div>
+    <div class="dv-fg"><label for="dv-mon">Moneda</label>
+        <select id="dv-mon" value="@_moneda" @onchange="@(async e => { _moneda = e.Value?.ToString() ?? "PEN"; await CargarAsync(); })" data-campo="moneda">
+            @foreach (var m in _monedas) { <option value="@m.Id.Trim()">@m.Texto</option> }
+        </select></div>
+</div>
+
+@if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2" data-error="dv">@_error</MudAlert> }
+@if (_cargando) { <MudProgressLinear Indeterminate="true" /> }
+@if (_d is not null)
+{
+    var k = _d.Kpis.FirstOrDefault(x => x.PERIODO == 1) ?? new PosDashKpi();
+    var kp = _d.Kpis.FirstOrDefault(x => x.PERIODO == 2);
+    <section class="dv-kpis" data-kpis="1">
+        <div class="dv-kpi"><div class="l">Ventas</div><div class="v" data-kpi="ventas">@M(k.VENTAS)</div><div class="d">@Delta(k.VENTAS, kp?.VENTAS)</div></div>
+        <div class="dv-kpi"><div class="l">Pedidos cobrados</div><div class="v" data-kpi="pedidos">@k.PEDIDOS.ToString("N0", Cul)</div><div class="d">@Delta(k.PEDIDOS, kp?.PEDIDOS) · @(k.DIAS > 0 ? (k.PEDIDOS / (decimal)Math.Max(_dias, 1)).ToString("0.#", Cul) : "0") por día</div></div>
+        <div class="dv-kpi"><div class="l">Personas atendidas</div><div class="v" data-kpi="personas">@k.PERSONAS.ToString("N0", Cul)</div><div class="d">@Delta(k.PERSONAS, kp?.PERSONAS) · @M(k.PERSONAS == 0 ? 0 : Math.Round(k.VENTAS / k.PERSONAS, 2)) por persona</div></div>
+        <div class="dv-kpi"><div class="l">Ticket promedio</div><div class="v" data-kpi="ticket">@M(Ticket(k.VENTAS, k.PEDIDOS))</div><div class="d">@Delta(Ticket(k.VENTAS, k.PEDIDOS), kp is null ? null : Ticket(kp.VENTAS, kp.PEDIDOS))</div></div>
+        <div class="dv-kpi"><div class="l">Propinas</div><div class="v" data-kpi="propinas">@M(k.PROPINAS)</div><div class="d">@Pct(k.PROPINAS, k.VENTAS) de la venta · @Delta(k.PROPINAS, kp?.PROPINAS)</div></div>
+        <div class="dv-kpi"><div class="l">Delivery + para llevar</div><div class="v" data-kpi="delivery">@Pct(k.VENTAS_DELIVERY_LLEVAR, k.VENTAS)</div><div class="d">@M(k.VENTAS_DELIVERY_LLEVAR) · costo de delivery @M(k.COSTO_DELIVERY)</div></div>
+    </section>
+
+    @if (k.PEDIDOS == 0)
+    {
+        <div class="dv-p dv-vacio" data-vacio="1">No hay ventas cobradas en este período con estos filtros. Prueba con otras fechas, otro turno o todas las sucursales.</div>
+    }
+    else
+    {
+    <div class="dv-grid">
+        <section class="dv-p dv-s8" data-panel="dias">
+            <div class="dv-head"><div><h2>Ventas por día y turno</h2><div class="hint">Cada barra es un día; sus colores son los turnos.</div></div>
+                <div class="dv-leg">@foreach (var (c, i) in TurnosEnDatos().Select((c, i) => (c, i))) { <span><i style="background:@Color(i)"></i>@c.Nombre</span> }</div></div>
+            @SvgDias()
+        </section>
+
+        <section class="dv-p dv-s4" data-panel="horas">
+            <div class="dv-head"><div><h2>Ventas por hora</h2><div class="hint">Último día (@_hasta.ToString("dd/MM", Cul)) frente al promedio diario del período.</div></div></div>
+            @SvgHoras()
+            <div class="dv-leg"><span><i style="background:#2a6f9e"></i>Último día</span><span><i style="background:#9aa8b8"></i>Promedio diario</span></div>
+        </section>
+
+        <section class="dv-p dv-s7" data-panel="grupos">
+            <div class="dv-head"><div><h2>Ventas por grupo, familia y subfamilia</h2><div class="hint">Toca una fila para bajar de nivel. Las barras comparan contra el total.</div></div>
+                <div class="dv-chips"><button type="button" class="dv-chip" aria-pressed="@(_medida == "i" ? "true" : "false")" @onclick="@(() => _medida = "i")" data-medida="importe">Importe</button><button type="button" class="dv-chip" aria-pressed="@(_medida == "u" ? "true" : "false")" @onclick="@(() => _medida = "u")" data-medida="unidades">Unidades</button></div></div>
+            <div class="dv-scroll"><table data-tabla="grupos">
+                <thead><tr><th>Grupo / familia / subfamilia</th><th>Unid.</th><th>Importe</th><th style="min-width:150px;">% del total</th></tr></thead>
+                <tbody>
+                @{ var totG = _d.Grupos.Sum(g => _medida == "i" ? g.IMPORTE : g.UNIDADES); }
+                @foreach (var g in _d.Grupos.GroupBy(x => x.COD_GRUPO_PRODUCTO).OrderByDescending(x => x.Sum(y => _medida == "i" ? y.IMPORTE : y.UNIDADES)))
+                {
+                    var gk = "g:" + g.Key; var gAbierto = _abiertos.Contains(gk);
+                    @Fila(0, gk, g.First().DES_GRUPO, g.Sum(x => x.UNIDADES), g.Sum(x => x.IMPORTE), totG, true, gAbierto)
+                    @if (gAbierto)
+                    {
+                        @foreach (var f in g.GroupBy(x => x.COD_FAMILIA_PRODUCTO).OrderByDescending(x => x.Sum(y => _medida == "i" ? y.IMPORTE : y.UNIDADES)))
+                        {
+                            var fk = gk + "/f:" + f.Key; var fAbierto = _abiertos.Contains(fk);
+                            @Fila(1, fk, f.First().DES_FAMILIA, f.Sum(x => x.UNIDADES), f.Sum(x => x.IMPORTE), totG, true, fAbierto)
+                            @if (fAbierto)
+                            {
+                                @foreach (var s in f.OrderByDescending(y => _medida == "i" ? y.IMPORTE : y.UNIDADES))
+                                { @Fila(2, fk + "/s:" + s.COD_SUB_FAMILIA_PRODUCTO, s.DES_SUB_FAMILIA, s.UNIDADES, s.IMPORTE, totG, false, false) }
+                            }
+                        }
+                    }
+                }
+                </tbody>
+            </table></div>
+        </section>
+
+        <section class="dv-p dv-s5" data-panel="pagos">
+            <div class="dv-head"><div><h2>Ventas por forma de pago</h2><div class="hint">Lo cobrado según cómo pagó el cliente.</div></div></div>
+            @{ var totP = _d.FormasPago.Sum(x => x.IMPORTE); }
+            <div class="dv-donut">
+                @SvgDona(totP)
+                <div class="dv-list" data-lista="pagos">
+                    @foreach (var (p, i) in _d.FormasPago.Select((p, i) => (p, i)))
+                    {
+                        <div class="r" data-forma="@p.COD_FORMA_PAGO"><span><i style="background:@Color(i)"></i>@p.DES_FORMA_PAGO</span><span><b>@M(p.IMPORTE)</b> <span class="dv-pill">@Pct(p.IMPORTE, totP)</span></span></div>
+                    }
+                </div>
+            </div>
+        </section>
+
+        <section class="dv-p dv-s6" data-panel="mozos">
+            <div class="dv-head"><div><h2>Ventas por mozo</h2><div class="hint">Incluye CAJA, el mozo genérico de los pedidos sin mozo.</div></div></div>
+            <div class="dv-scroll"><table data-tabla="mozos">
+                <thead><tr><th>Mozo</th><th>Pedidos</th><th>Personas</th><th>Ventas</th><th>Ticket</th><th>Propina</th></tr></thead>
+                <tbody>
+                    @foreach (var m in _d.Mozos)
+                    {
+                        <tr data-mozo="@m.COD_ENTIDAD"><td>@m.DES_MOZO</td><td>@m.PEDIDOS</td><td>@m.PERSONAS</td><td>@M(m.VENTAS)</td><td>@M(Ticket(m.VENTAS, m.PEDIDOS))</td><td>@M(m.PROPINAS)</td></tr>
+                    }
+                    <tr class="dv-l0"><td>Total</td><td>@_d.Mozos.Sum(m => m.PEDIDOS)</td><td>@_d.Mozos.Sum(m => m.PERSONAS)</td><td>@M(_d.Mozos.Sum(m => m.VENTAS))</td><td></td><td>@M(_d.Mozos.Sum(m => m.PROPINAS))</td></tr>
+                </tbody>
+            </table></div>
+            @{ var maxM = _d.Mozos.Count == 0 ? 1 : Math.Max(_d.Mozos.Max(m => m.VENTAS), 1); }
+            <div style="margin-top:10px;">
+                @foreach (var m in _d.Mozos)
+                {
+                    <div style="display:grid;grid-template-columns:130px 1fr;gap:8px;align-items:center;margin:4px 0;font-size:12px;">
+                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="@m.DES_MOZO">@m.DES_MOZO</span>
+                        <div><div class="dv-bar" style="height:9px;"><div style="width:@F((double)(m.VENTAS / maxM) * 100)%;background:#2a6f9e;"></div></div><div class="dv-bar" style="height:6px;margin-top:3px;"><div style="width:@F((double)(m.PROPINAS / maxM) * 100)%;background:#e9a23b;"></div></div></div>
+                    </div>
+                }
+                <div class="dv-leg" style="margin-top:6px;"><span><i style="background:#2a6f9e"></i>Ventas</span><span><i style="background:#e9a23b"></i>Propina</span></div>
+            </div>
+        </section>
+
+        <section class="dv-p dv-s6" data-panel="propinas-tipos" style="display:grid;gap:14px;align-content:start;">
+            <div>
+                <div class="dv-head"><div><h2>Propinas</h2><div class="hint">Se cobran con el servicio de propina y no cuentan como consumo.</div></div></div>
+                <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-end;">
+                    <div class="dv-kpi" style="border:0;padding:0;"><div class="l">Total del período</div><div class="v" data-propinas-total="1">@M(k.PROPINAS)</div></div>
+                    @SvgPropinas()
+                </div>
+                <div class="hint">@(k.PEDIDOS_CON_PROPINA == 0 ? "Ningún pedido dejó propina." : $"Promedio por pedido con propina: {M(k.PROPINAS / k.PEDIDOS_CON_PROPINA)} · {Pct(k.PEDIDOS_CON_PROPINA, k.PEDIDOS)} de los pedidos dejan propina.")</div>
+            </div>
+            <div style="border-top:1px solid var(--dv-line);padding-top:12px;">
+                <div class="dv-head"><div><h2>Por tipo de pedido</h2><div class="hint">Salón, delivery y para llevar.</div></div></div>
+                @{ var totT = _d.Tipos.Sum(x => x.VENTAS); }
+                @foreach (var (t, i) in _d.Tipos.Select((t, i) => (t, i)))
+                {
+                    <div style="margin-bottom:10px;" data-tipo="@t.TIPO">
+                        <div style="display:flex;justify-content:space-between;gap:8px;"><span><b>@NombreTipo(t.TIPO)</b> <span class="dv-pill">@Pct(t.VENTAS, totT)</span></span><b>@M(t.VENTAS)</b></div>
+                        <div class="dv-bar"><div style="width:@F(totT == 0 ? 0 : (double)(t.VENTAS / totT) * 100)%;background:@Color(i == 0 ? 0 : i == 1 ? 2 : 1);"></div></div>
+                        <div class="hint">@t.PEDIDOS pedidos · @t.PERSONAS personas · ticket @M(Ticket(t.VENTAS, t.PEDIDOS)) · @M(t.PERSONAS == 0 ? 0 : Math.Round(t.VENTAS / t.PERSONAS, 2)) por persona@(t.TIPO == "DELIVERY" && t.KM_PROMEDIO is { } km ? $" · {km.ToString("0.#", Cul)} km promedio · costo de delivery {M(t.COSTO_DELIVERY)}" : "")</div>
+                    </div>
+                }
+            </div>
+        </section>
+    </div>
+    }
+}
+</div>
+</div>
+
+@code {
+    [Parameter] public string CodAplicacion { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+
+    private static readonly CultureInfo Cul = new("es-PE");
+    private static readonly string[] Paleta = { "#2a6f9e", "#2a9d8f", "#e9a23b", "#8e6bbf", "#9aa8b8", "#c0392b", "#6a994e" };
+    private readonly string[] _periodos = { "Hoy", "Ayer", "7 días", "Este mes", "Fechas" };
+    private string _periodo = "7 días", _turno = "", _sucursal = "", _moneda = "PEN", _medida = "i";
+    private string? _error;
+    private DateTime _desde = DateTime.Today.AddDays(-6), _hasta = DateTime.Today;
+    private bool _cargando;
+    private PosDashboard? _d;
+    private List<PosDashTurno> _turnos = new();
+    private List<ComboboxItem> _sucursales = new(), _monedas = new();
+    private readonly HashSet<string> _abiertos = new();
+    private int _dias => Math.Max((_hasta.Date - _desde.Date).Days + 1, 1);
+
+    private string RangoTexto => $"Del {_desde:dd/MM/yyyy} al {_hasta:dd/MM/yyyy}{(string.IsNullOrEmpty(_turno) ? "" : " · " + NombreTurno(_turnos.FirstOrDefault(t => t.COD_TURNO == _turno)))} · {_moneda}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        await CargarZoom();
+        _sucursales = await Http.SafeGetAsync<List<ComboboxItem>>(ApiRoutes.Estandar.SucursalesCombobox) ?? new();
+        _monedas = await Http.SafeGetAsync<List<ComboboxItem>>(ApiRoutes.Estandar.MonedasCombobox) ?? new();
+        if (_monedas.Count > 0 && !_monedas.Any(m => m.Id.Trim() == _moneda)) _moneda = _monedas[0].Id.Trim();
+        await CargarAsync();
+    }
+
+    private const string ZoomClave = "pos_dashboard_zoom";
+    private double _zoom = 1.0;
+    private async Task CargarZoom()
+    {
+        try
+        {
+            var v = await LocalStorage.GetItemAsync<string>(ZoomClave);
+            if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var z) && z >= PosReglas.ZoomPanelMin && z <= PosReglas.ZoomPanelMax) _zoom = Math.Round(z, 2);
+        }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+    }
+
+    /// <summary>delta = +-0.1 sobre el zoom actual; null = volver al 100 %.</summary>
+    private async Task CambiarZoom(double? delta)
+    {
+        _zoom = delta is null ? 1.0 : Math.Clamp(Math.Round(_zoom + delta.Value, 1), PosReglas.ZoomPanelMin, PosReglas.ZoomPanelMax);
+        try { await LocalStorage.SetItemAsync(ZoomClave, _zoom.ToString(CultureInfo.InvariantCulture)); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+    }
+
+    private async Task ElegirPeriodo(string p)
+    {
+        _periodo = p; var hoy = DateTime.Today;
+        switch (p)
+        {
+            case "Hoy": _desde = _hasta = hoy; break;
+            case "Ayer": _desde = _hasta = hoy.AddDays(-1); break;
+            case "7 días": _desde = hoy.AddDays(-6); _hasta = hoy; break;
+            case "Este mes": _desde = new DateTime(hoy.Year, hoy.Month, 1); _hasta = hoy; break;
+            default: return;                                              // "Fechas": se usan los campos Desde / Hasta
+        }
+        await CargarAsync();
+    }
+
+    private async Task FechaCambio(object? v, bool desde)
+    {
+        if (!DateTime.TryParse(v?.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var f)) return;
+        if (desde) _desde = f.Date; else _hasta = f.Date;
+        _periodo = "Fechas";
+        if (_desde > _hasta) { _error = "La fecha desde no puede pasar de la fecha hasta."; return; }
+        await CargarAsync();
+    }
+
+    private async Task ElegirTurno(string t) { _turno = t; await CargarAsync(); }
+
+    private async Task CargarAsync()
+    {
+        _cargando = true; _error = null;
+        try
+        {
+            var url = $"{ApiRoutes.Comercial.Pos}/dashboard?desde={_desde:yyyy-MM-dd}&hasta={_hasta:yyyy-MM-dd}&moneda={Uri.EscapeDataString(_moneda)}"
+                + (string.IsNullOrEmpty(_sucursal) ? "" : $"&sucursal={Uri.EscapeDataString(_sucursal)}") + (string.IsNullOrEmpty(_turno) ? "" : $"&turno={Uri.EscapeDataString(_turno)}");
+            var resp = await Http.GetAsync(url);
+            ApiResponse<PosDashboard>? r = null;
+            try { r = await resp.Content.ReadFromJsonAsync<ApiResponse<PosDashboard>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+            if (!resp.IsSuccessStatusCode || r is null || !r.Success || r.Data is null) { _error = r?.Message ?? $"No se pudo cargar el dashboard ({(int)resp.StatusCode})."; return; }
+            _d = r.Data; if (_d.Turnos.Count > 0) _turnos = _d.Turnos;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _cargando = false; }
+    }
+
+    // ---- formato ----
+    private string M(decimal v) => (_moneda == "USD" ? "US$ " : "S/ ") + v.ToString("N0", Cul);
+    private static string F(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+    private static string Corto(decimal v) => v >= 1000 ? (v / 1000m).ToString("0.#", Cul) + " mil" : v.ToString("0", Cul);
+    private static string Pct(decimal a, decimal b) => b == 0 ? "0%" : (a / b * 100).ToString("0.#", Cul) + "%";
+    private static decimal Ticket(decimal ventas, int pedidos) => pedidos == 0 ? 0 : Math.Round(ventas / pedidos, 2);
+    private static string Hora(TimeSpan t) => t.ToString(@"hh\:mm");
+    private static string NombreTurno(PosDashTurno? t) => t is null ? "" : (t.DES_TURNO ?? t.COD_TURNO ?? "");
+    private static string NombreTipo(string? t) => t switch { "SALON" => "Salón", "DELIVERY" => "Delivery", "PARA LLEVAR" => "Para llevar", _ => t ?? "" };
+    private static string Color(int i) => Paleta[i % Paleta.Length];
+    private static decimal Techo(decimal max) { if (max <= 0) return 1; var p = (decimal)Math.Pow(10, Math.Floor(Math.Log10((double)max))); var n = Math.Ceiling(max / p * 2) / 2 * p; return n <= 0 ? 1 : n; }
+    private static IEnumerable<decimal> Ticks(decimal max) => new[] { 0m, max / 4, max / 2, max * 3 / 4, max };
+
+    private MarkupString Delta(decimal actual, decimal? previo)
+    {
+        if (previo is null || previo == 0) return new MarkupString("<span style='opacity:.6'>sin período previo</span>");
+        var p = (actual - previo.Value) / previo.Value * 100;
+        return new MarkupString($"<span class='{(p >= 0 ? "dv-up" : "dv-down")}'>{(p >= 0 ? "▲" : "▼")} {Math.Abs(p).ToString("0.#", Cul)}%</span> vs. período anterior");
+    }
+    private MarkupString Delta(int actual, int? previo) => Delta((decimal)actual, previo is null ? null : (decimal?)previo);
+
+
+    // ---- por dia y turno ----
+    private record TurnoCol(string Codigo, string Nombre);
+    private record DiaFila(DateTime Fec, Dictionary<string, decimal> PorTurno) { public decimal Total => PorTurno.Values.Sum(); }
+    private List<TurnoCol> TurnosEnDatos() => _d is null ? new() : _d.DiasTurnos.GroupBy(x => x.COD_TURNO ?? "").OrderBy(g => g.Key == "" ? "~" : g.Key).Select(g => new TurnoCol(g.Key, string.IsNullOrEmpty(g.Key) ? "Sin turno" : (g.First().DES_TURNO ?? g.Key))).ToList();
+    private List<DiaFila> DiasAgrupados() => _d is null ? new() : _d.DiasTurnos.GroupBy(x => x.FEC.Date).OrderBy(g => g.Key).Select(g => new DiaFila(g.Key, g.GroupBy(x => x.COD_TURNO ?? "").ToDictionary(x => x.Key, x => x.Sum(y => y.VENTAS)))).ToList();
+
+    // ---- arbol grupo / familia / subfamilia ----
+    private void Alternar(string clave) { if (!_abiertos.Remove(clave)) _abiertos.Add(clave); }
+    private RenderFragment Fila(int nivel, string clave, string? nombre, decimal unidades, decimal importe, decimal total, bool conHijos, bool abierto) => __b =>
+    {
+        var medida = _medida == "i" ? importe : unidades; var pct = total == 0 ? 0 : (double)(medida / total) * 100;
+        __b.OpenElement(0, "tr"); __b.AddAttribute(1, "class", "dv-l" + nivel); __b.AddAttribute(2, "data-fila", clave);
+        __b.OpenElement(3, "td");
+        if (conHijos) { __b.OpenElement(4, "button"); __b.AddAttribute(5, "type", "button"); __b.AddAttribute(6, "class", "dv-tog"); __b.AddAttribute(7, "aria-expanded", abierto ? "true" : "false"); __b.AddAttribute(8, "data-alternar", clave); __b.AddAttribute(9, "onclick", EventCallback.Factory.Create(this, () => Alternar(clave))); __b.AddContent(10, nombre); __b.CloseElement(); }
+        else { __b.OpenElement(11, "span"); __b.AddAttribute(12, "class", "dv-leaf"); __b.CloseElement(); __b.AddContent(13, nombre); }
+        __b.CloseElement();
+        __b.AddMarkupContent(14, $"<td>{unidades.ToString("N0", Cul)}</td><td>{M(importe)}</td><td><div style='display:flex;align-items:center;gap:8px'><div class='dv-bar'><div style='width:{F(pct)}%;background:{Color(nivel == 0 ? 0 : nivel == 1 ? 1 : 2)}'></div></div><span style='width:46px;text-align:right'>{pct.ToString("0.#", Cul)}%</span></div></td>");
+        __b.CloseElement();
+    };
+}

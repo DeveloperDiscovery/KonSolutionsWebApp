@@ -1,0 +1,306 @@
+@page "/comercial/canales-venta"
+@attribute [Authorize]
+@using Modelo = KONSolutions.Shared.Models.Comercial.ComercialCanalesVenta
+@using SubModelo = KONSolutions.Shared.Models.Comercial.ComercialSubCanalesVenta
+@inject ISnackbar Snackbar
+@inject HttpClient Http
+@inject ConfigService ConfigSvc
+@inject IDialogService DialogService
+@inject AccessLogService AccessLog
+@inject ControlCambiosClientService Cambios
+@inject ShortcutService ShortcutSvc
+@implements IDisposable
+@inject ErrorLogService ErrorLog
+
+<PageTitle>Canales y Subcanales de Venta · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<div class="d-flex align-center gap-3 mb-4 grid-header-compacto">
+    <div class="grid-header-titulo">
+        <TituloPagina Fallback="Canales de Venta" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        <MudText Class="mono" Style="opacity:.5;font-size:.82rem;color:var(--subtitulo-color,#6b6358);">Schema COMERCIAL · @_items.Count canales · @_subs.Count subcanales</MudText>
+    </div>
+    <BarraBusqueda @bind-Value="_search" OnSearch="CargarTodo" Placeholder="@("Buscar canal de venta...")" DebounceInterval="400" MaxWidth="719px" Class="grid-header-search" />
+    <GridClearFiltersButton OnClear="LimpiarTodosFiltros" HasFilters="@(HayFiltros || HayFiltrosSub)" />
+    <div class="grid-header-divider"></div>
+    <div class="d-flex gap-2">
+        <GridRefreshButton OnRefresh="Load" />
+        <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Header" OnAccion="OnAccionHeader" />
+    </div>
+</div>
+
+<MudTabs ActivePanelIndex="@_tab" ActivePanelIndexChanged="@(i => _tab = i)" Elevation="0" Rounded="false" ApplyEffectsToContainer="true" PanelClass="pt-3">
+    <MudTabPanel Text="Canales de venta" Icon="@Icons.Material.Filled.Storefront" Disabled="@_enSubs">
+<MudPaper Elevation="0" Style="border:1px solid var(--line);">
+    <div data-resizable-grid="canales-venta" style="position:relative;">
+    <MudDataGrid T="Modelo" Items="Visibles" Dense="true" Hover="true" Striped="true" Height="100%" FixedHeader="true" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica">
+        <Columns>
+            @foreach (var (col, titulo, ancho) in _cols)
+            {
+                var c = col;
+                <TemplateColumn Sortable="false" Title="@titulo" Width="@ancho">
+                    <HeaderTemplate>
+                        <div class="d-flex align-center gap-1"><EncabezadoOrdenable Texto="@titulo" Activo="@(_ordenCol == c)" Ascendente="_ordenAsc" OnClick="@(() => ToggleOrden(c))" />
+                            <FiltroExcelColumna T="Modelo" ItemsBase="@Base(c)" ValorDe="@(x => Valor(x, c))"
+                                                ValoresActivos="_filtros.GetValueOrDefault(c)" ValoresActivosChanged="@(v => Filtro(c, v))" />
+                        </div>
+                    </HeaderTemplate>
+                    <CellTemplate>@Valor(context.Item, c)</CellTemplate>
+                </TemplateColumn>
+            }
+            <TemplateColumn Title="Subcanales" Sortable="false" Width="110px" CellStyle="text-align:center;" HeaderStyle="text-align:center;">
+                <CellTemplate>
+                    @{ var cn = context.Item; var hijos = _subs.Count(x => x.NUM_UNIDAD_NEGOCIO == cn.NUM_UNIDAD_NEGOCIO && x.NUM_CANAL_VENTA == cn.NUM_CANAL_VENTA); }
+                    @* Pasa a la solapa de Subcanales de este canal. Fijo en la pantalla: no depende de los botones de la opción. *@
+                    <MudBadge Content="@hijos" Color="Color.Primary" Overlap="true" Visible="@(hijos > 0)">
+                        <MudIconButton Icon="@Icons.Material.Filled.AccountTree" Color="Color.Primary" Size="Size.Small" Title="Subcanales de este canal" aria-label="Subcanales de este canal" OnClick="@(() => AbrirSubs(cn))" data-campo="subcanales-del-canal" />
+                    </MudBadge>
+                </CellTemplate>
+            </TemplateColumn>
+            <TemplateColumn Title="Acciones" Sortable="false">
+                <CellTemplate>
+                    @{ var item = context.Item; }
+                    <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Grilla" OnAccion="@(b => OnAccionGrilla(item, b))" />
+                </CellTemplate>
+            </TemplateColumn>
+        </Columns>
+        <NoRecordsContent><MudText Class="pa-6 mono" Style="opacity:.5;">Sin registros.</MudText></NoRecordsContent>
+        <PagerContent><MudDataGridPager T="Modelo" /></PagerContent>
+    </MudDataGrid>
+    <div class="grid-resize-handle"></div>
+    </div>
+</MudPaper>
+    </MudTabPanel>
+    <MudTabPanel Text="@_tituloSubs" Icon="@Icons.Material.Filled.AccountTree" Disabled="@(!_enSubs)">
+        @if (_enSubs && _canalSel is not null)
+        {
+            <div class="d-flex align-center gap-3 mb-3 flex-wrap">
+                <div>
+                    <MudText Typo="Typo.subtitle1">Subcanales de venta</MudText>
+                    <MudText Class="mono" Style="opacity:.55;font-size:.82rem;">Canal: @_canalSel.NUM_CANAL_VENTA – @_canalSel.DES_CANAL_VENTA · Unidad: @_canalSel.DES_UNIDAD_NEGOCIO · @_subsDelCanal.Count registros</MudText>
+                </div>
+                <MudSpacer />
+                <GridRefreshButton OnRefresh="CargarTodo" />
+                <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Header" OnAccion="OnAccionHeader" />
+                <MudButton Variant="Variant.Filled" StartIcon="@Icons.Material.Filled.ArrowBack" OnClick="CerrarSubs" Style="@EstilosBoton.Cancelar" data-campo="cerrar-subcanales">Cerrar</MudButton>
+            </div>
+            <MudPaper Elevation="0" Style="border:1px solid var(--line);">
+                <div data-resizable-grid="subcanales-venta" style="position:relative;">
+    <MudDataGrid T="SubModelo" Items="VisiblesSub" Dense="true" Hover="true" Striped="true" Height="100%" FixedHeader="true" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaHijo">
+        <Columns>
+            @foreach (var (col, titulo, ancho) in _colsSub)
+            {
+                var c = col;
+                <TemplateColumn Sortable="false" Title="@titulo" Width="@ancho">
+                    <HeaderTemplate>
+                        <div class="d-flex align-center gap-1"><EncabezadoOrdenable Texto="@titulo" Activo="@(_ordenColSub == c)" Ascendente="_ordenAscSub" OnClick="@(() => ToggleOrdenSub(c))" />
+                            <FiltroExcelColumna T="SubModelo" ItemsBase="@BaseSub(c)" ValorDe="@(x => ValorSub(x, c))"
+                                                ValoresActivos="_filtrosSub.GetValueOrDefault(c)" ValoresActivosChanged="@(v => FiltroSub(c, v))" />
+                        </div>
+                    </HeaderTemplate>
+                    <CellTemplate>@ValorSub(context.Item, c)</CellTemplate>
+                </TemplateColumn>
+            }
+            <TemplateColumn Title="Acciones" Sortable="false">
+                            <CellTemplate>
+                                @{ var item = context.Item; }
+                                <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Grilla" OnAccion="@(b => OnAccionGrillaSub(item, b))" />
+                            </CellTemplate>
+                        </TemplateColumn>
+                    </Columns>
+                    <NoRecordsContent><MudText Class="pa-6 mono" Style="opacity:.5;">Este canal aún no tiene subcanales.</MudText></NoRecordsContent>
+                    <PagerContent><MudDataGridPager T="SubModelo" /></PagerContent>
+                </MudDataGrid>
+    <div class="grid-resize-handle"></div>
+    </div>
+            </MudPaper>
+        }
+    </MudTabPanel>
+</MudTabs>
+
+@code {
+    [Parameter] public string CodAplicacion { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+
+    private Func<Task>? _onCambio;
+    private int _tab;
+    private bool _enSubs;
+    private Modelo? _canalSel;
+    private string _tituloSubs => _canalSel is null ? "Subcanales" : $"Subcanales · {_canalSel.DES_CANAL_VENTA}";
+    private List<SubModelo> _subsDelCanal => _canalSel is null ? new() : _subs.Where(x => x.NUM_UNIDAD_NEGOCIO == _canalSel.NUM_UNIDAD_NEGOCIO && x.NUM_CANAL_VENTA == _canalSel.NUM_CANAL_VENTA).ToList();
+    private void AbrirSubs(Modelo c) { _canalSel = c; _enSubs = true; _tab = 1; }
+    private void CerrarSubs() { _enSubs = false; _canalSel = null; _tab = 0; }
+    private List<Modelo> _items = new();
+    private List<SubModelo> _subs = new();
+    private string _search = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        await AccessLog.LogNavegacionAsync("COMERCIAL", "ComercialCanalesVenta");
+        await CargarTodo();
+        _onCambio = async () => await InvokeAsync(async () => { await CargarTodo(); StateHasChanged(); });
+        Cambios.Suscribir("COMERCIAL.CANALES_VENTA", _onCambio);
+        Cambios.Suscribir("COMERCIAL.SUB_CANALES_VENTA", _onCambio);
+        ShortcutSvc.NuevoRequested += OnAtajoNuevo;
+    }
+
+    private async void OnAtajoNuevo() => await InvokeAsync(() => !_enSubs ? Abrir(null, CrudModo.Create) : AbrirSub(null, CrudModo.Create));
+
+    private async Task CargarTodo() { await Load(); await LoadSubs(); }
+
+    private async Task LoadSubs()
+    {
+        try
+        {
+            var ruta = string.IsNullOrWhiteSpace(_search) ? ApiRoutes.Comercial.SubCanalesVenta : $"{ApiRoutes.Comercial.SubCanalesVenta}/search?search={Uri.EscapeDataString(_search)}";
+            var r = await Http.GetFromJsonAsync<KONSolutions.Shared.Common.ApiResponse<List<SubModelo>>>(ruta);
+            _subs = r?.Data ?? new();
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialCanalesVenta), nameof(LoadSubs)); _subs = new(); }
+    }
+
+    private async Task Load()
+    {
+        try
+        {
+            var ruta = string.IsNullOrWhiteSpace(_search) ? ApiRoutes.Comercial.CanalesVenta : $"{ApiRoutes.Comercial.CanalesVenta}/search?search={Uri.EscapeDataString(_search)}";
+            var r = await Http.GetFromJsonAsync<KONSolutions.Shared.Common.ApiResponse<List<Modelo>>>(ruta);
+            _items = r?.Data ?? new();
+        }
+        catch (Exception ex)
+        {
+            await ErrorLog.LogAsync(ex, nameof(ComercialCanalesVenta), nameof(Load));
+            await ErrorDialogHelper.MostrarAvisoAsync("No se pudo cargar la información. Ver detalle en el log de errores.", DialogService, nameof(ComercialCanalesVenta));
+            _items = new();
+        }
+    }
+
+    private Task OnAccionHeader(BotonTreeviewItem b) => b.FLG_ACCION_POST == true ? (!_enSubs ? Abrir(null, CrudModo.Create) : AbrirSub(null, CrudModo.Create)) : Task.CompletedTask;
+
+    private Task OnAccionGrillaSub(SubModelo item, BotonTreeviewItem b)
+    {
+        if (b.FLG_ACCION_DELETE == true) return AbrirSub(item, CrudModo.Delete);
+        if (b.FLG_ACCION_PUT    == true) return AbrirSub(item, CrudModo.Update);
+        if (b.FLG_ACCION_GET    == true) return AbrirSub(item, CrudModo.Read);
+        return Task.CompletedTask;
+    }
+
+    private async Task AbrirSub(SubModelo? item, CrudModo modo)
+    {
+        var titulo = modo switch { CrudModo.Create => "Nuevo subcanal de venta", CrudModo.Delete => $"Eliminar · {item?.DES_SUB_CANAL_VENTA}", _ => $"Editar · {item?.DES_SUB_CANAL_VENTA}" };
+        var dlg = await DialogService.ShowAsync<ComercialSubCanalesVentaDialog>(titulo,
+            new DialogParameters { ["Item"] = item, ["Modo"] = modo, ["UnidadFija"] = _canalSel?.NUM_UNIDAD_NEGOCIO, ["CanalFijo"] = _canalSel?.NUM_CANAL_VENTA, ["CodAplicacion"] = CodAplicacion, ["CodOpcionAplicacion"] = CodOpcionAplicacion },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        if ((await dlg.Result) is { Canceled: false }) await LoadSubs();
+    }
+
+    private Task OnAccionGrilla(Modelo item, BotonTreeviewItem b)
+    {
+        if (b.FLG_ACCION_DELETE == true) return Abrir(item, CrudModo.Delete);
+        if (b.FLG_ACCION_PUT    == true) return Abrir(item, CrudModo.Update);
+        if (b.FLG_ACCION_GET    == true) return Abrir(item, CrudModo.Read);
+        return Task.CompletedTask;
+    }
+
+    private async Task Abrir(Modelo? item, CrudModo modo)
+    {
+        var titulo = modo switch
+        {
+            CrudModo.Create => "Nuevo canal de venta",
+            CrudModo.Delete => $"Eliminar · {item?.DES_CANAL_VENTA}",
+            _               => $"Editar · {item?.DES_CANAL_VENTA}"
+        };
+        var dlg = await DialogService.ShowAsync<ComercialCanalesVentaDialog>(titulo,
+            new DialogParameters { ["Item"] = item, ["Modo"] = modo, ["CodAplicacion"] = CodAplicacion, ["CodOpcionAplicacion"] = CodOpcionAplicacion },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        if ((await dlg.Result) is { Canceled: false }) await CargarTodo();
+    }
+
+    // ── estandar de grilla: ordenar, filtro tipo Excel y limpiar filtros (principal)
+    private readonly Dictionary<int, HashSet<string>?> _filtros = new();
+    private int? _ordenCol;
+    private bool _ordenAsc = true;
+    private static readonly (int, string, string)[] _cols = { (0, "Unidad de negocio", ""), (1, "N°", "90px"), (2, "Canal de venta", ""), (3, "Productos", ""), (4, "Combos", ""), (5, "Estado", "") };
+    private static string Valor(Modelo x, int c) => c switch
+    {
+        0 => x.DES_UNIDAD_NEGOCIO ?? "",
+        1 => x.NUM_CANAL_VENTA?.ToString() ?? "",
+        2 => x.DES_CANAL_VENTA ?? "",
+        3 => x.FLG_PRODUCTO ? "Sí" : "—",
+        4 => x.FLG_COMBO ? "Sí" : "—",
+        5 => x.DES_ESTADO ?? "",
+        _ => ""
+    };
+    private static object Clave(Modelo x, int c) => c switch
+    {
+        1 => (object)(x.NUM_CANAL_VENTA ?? 0),
+        _ => Valor(x, c)
+    };
+    private void ToggleOrden(int c) { if (_ordenCol == c) _ordenAsc = !_ordenAsc; else { _ordenCol = c; _ordenAsc = true; } StateHasChanged(); }
+    private List<Modelo> Visibles
+    {
+        get
+        {
+            var l = Aplicar(-1);
+            if (_ordenCol is not int c) return l;
+            return (_ordenAsc ? l.OrderBy(x => Clave(x, c)) : l.OrderByDescending(x => Clave(x, c))).ToList();
+        }
+    }
+    private List<Modelo> Base(int c) => Aplicar(c);
+    private List<Modelo> Aplicar(int excepto)
+    {
+        IEnumerable<Modelo> q = _items;
+        foreach (var (c, v) in _filtros) if (c != excepto && v is not null) q = q.Where(x => v.Contains(Valor(x, c)));
+        return q.ToList();
+    }
+    private void Filtro(int c, HashSet<string>? v) { _filtros[c] = v; StateHasChanged(); }
+    private void LimpiarFiltros() { foreach (var k in _filtros.Keys.ToList()) _filtros[k] = null; StateHasChanged(); }
+    private bool HayFiltros => _filtros.Any(f => f.Value is not null);
+
+    // ── estandar de grilla: ordenar, filtro tipo Excel y limpiar filtros (Sub)
+    private readonly Dictionary<int, HashSet<string>?> _filtrosSub = new();
+    private int? _ordenColSub;
+    private bool _ordenAscSub = true;
+    private static readonly (int, string, string)[] _colsSub = { (0, "N°", "90px"), (1, "Subcanal", ""), (2, "Productos", ""), (3, "Combos", ""), (4, "Estado", "") };
+    private static string ValorSub(SubModelo x, int c) => c switch
+    {
+        0 => x.NUM_SUB_CANAL_VENTA?.ToString() ?? "",
+        1 => x.DES_SUB_CANAL_VENTA ?? "",
+        2 => x.FLG_PRODUCTO ? "Sí" : "—",
+        3 => x.FLG_COMBO ? "Sí" : "—",
+        4 => x.DES_ESTADO ?? "",
+        _ => ""
+    };
+    private static object ClaveSub(SubModelo x, int c) => c switch
+    {
+        0 => (object)(x.NUM_SUB_CANAL_VENTA ?? 0),
+        _ => ValorSub(x, c)
+    };
+    private void ToggleOrdenSub(int c) { if (_ordenColSub == c) _ordenAscSub = !_ordenAscSub; else { _ordenColSub = c; _ordenAscSub = true; } StateHasChanged(); }
+    private List<SubModelo> VisiblesSub
+    {
+        get
+        {
+            var l = AplicarSub(-1);
+            if (_ordenColSub is not int c) return l;
+            return (_ordenAscSub ? l.OrderBy(x => ClaveSub(x, c)) : l.OrderByDescending(x => ClaveSub(x, c))).ToList();
+        }
+    }
+    private List<SubModelo> BaseSub(int c) => AplicarSub(c);
+    private List<SubModelo> AplicarSub(int excepto)
+    {
+        IEnumerable<SubModelo> q = _subsDelCanal;
+        foreach (var (c, v) in _filtrosSub) if (c != excepto && v is not null) q = q.Where(x => v.Contains(ValorSub(x, c)));
+        return q.ToList();
+    }
+    private void FiltroSub(int c, HashSet<string>? v) { _filtrosSub[c] = v; StateHasChanged(); }
+    private void LimpiarFiltrosSub() { foreach (var k in _filtrosSub.Keys.ToList()) _filtrosSub[k] = null; StateHasChanged(); }
+    private bool HayFiltrosSub => _filtrosSub.Any(f => f.Value is not null);
+    private void LimpiarTodosFiltros() { LimpiarFiltros(); LimpiarFiltrosSub(); }
+
+    public void Dispose()
+    {
+        Cambios.Desuscribir("COMERCIAL.CANALES_VENTA", _onCambio ?? (() => Task.CompletedTask));
+        Cambios.Desuscribir("COMERCIAL.SUB_CANALES_VENTA", _onCambio ?? (() => Task.CompletedTask));
+        ShortcutSvc.NuevoRequested -= OnAtajoNuevo;
+    }
+}

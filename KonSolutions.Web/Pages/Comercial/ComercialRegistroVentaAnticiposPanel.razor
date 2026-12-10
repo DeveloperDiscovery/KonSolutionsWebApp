@@ -1,0 +1,118 @@
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Shared.Common
+@using System.Net.Http.Json
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+@inject KONSolutions.Web.Services.ConfigService ConfigSvc
+
+@*
+    Pestaña Anticipos del Registro de Ventas. Un anticipo es un comprobante de venta EMITIDO o ACEPTADO cuyo tipo de operación tiene FLG_ANTICIPO (ESTANDAR.TIPOS_OPERACION).
+    Se aplica por su MONTO TOTAL a la factura real; se pueden aplicar varios, del mismo cliente y moneda, y la suma no puede exceder el total de la factura.
+    El concepto de cálculo con FLG_ANTICIPO (ANTICIPOS) suma los anticipos aplicados y rebaja el importe a pagar. Las reglas las valida el SQL (scripts 95 y 207).
+*@
+
+<MudText Typo="Typo.subtitle2" Class="mb-1">Anticipos aplicados a esta factura</MudText>
+@if (_aplicados.Count == 0)
+{
+    <MudText Class="mono mb-2" Style="opacity:.6;" data-vacio="anticipos">Sin anticipos aplicados.</MudText>
+}
+else
+{
+    <GridTabla T="ComercialRegistroVentaAnticipo" Items="_aplicados" Columnas="_columnas" Clave="comercial-registro-venta-anticipos-panel" data-grilla="anticipos-aplicados" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica">
+    </GridTabla>
+    <div class="d-flex justify-end mb-2"><span class="mono">Total anticipos: <b data-total="anticipos">@TotalAnticipos.ToString("N2")</b></span></div>
+}
+
+@if (NumRegistro <= 0)
+{
+    <MudAlert Severity="Severity.Info" Dense="true" data-aviso="sin-cabecera">Crea el borrador de la factura para aplicar anticipos.</MudAlert>
+}
+else if (!SoloLectura)
+{
+    <MudDivider Class="my-2" />
+    <div class="d-flex align-center gap-2 flex-wrap">
+        <MudSelect T="decimal?" @bind-Value="_sel" Label="Anticipo del cliente" Variant="Variant.Outlined" Style="min-width:460px;" Clearable="true" data-campo="anticipo-disponible">
+            @foreach (var a in _disponibles)
+            {
+                <MudSelectItem T="decimal?" Value="@((decimal?)a.NUM_REGISTRO)">@($"{a.NUM_COMPROBANTE_PAGO} · {a.FEC_COMPROBANTE_PAGO:dd/MM/yyyy} · {a.COD_MONEDA} {a.VAL_TOTAL:N2}" + (string.IsNullOrWhiteSpace(a.DES_DETALLE) ? "" : $" · {a.DES_DETALLE}") + $" · {a.DES_ESTADO ?? a.COD_ESTADO_ALIAS}")</MudSelectItem>
+            }
+        </MudSelect>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.AttachMoney" Disabled="@(_sel is null || _saving)" OnClick="AplicarAsync" data-accion="anticipo-aplicar">Aplicar anticipo</MudButton>
+    </div>
+    @if (_disponibles.Count == 0)
+    {
+        <MudText Class="mono mt-1" Style="opacity:.5;font-size:.8rem;" data-vacio="anticipos-disponibles">No hay anticipos disponibles de este cliente y moneda (emitido o aceptado, de un tipo de operación con «Anticipo» y sin aplicar a otra factura).</MudText>
+    }
+    <MudText Class="mono mt-2" Style="opacity:.6;font-size:.8rem;">El anticipo se aplica por su monto total; la suma de los anticipos no puede exceder el total de la factura.</MudText>
+}
+
+@code {
+    private IReadOnlyList<GridColumna<ComercialRegistroVentaAnticipo>>? _columnasCache;
+    private IReadOnlyList<GridColumna<ComercialRegistroVentaAnticipo>> _columnas => _columnasCache ??= new List<GridColumna<ComercialRegistroVentaAnticipo>>
+    {
+            new() { Titulo = "Comprobante", Ordenable = false, Filtrable = false, Celda = c => @<text><span class="mono" data-anticipo="@c.NUM_REGISTRO.ToString("0")">@c.NUM_COMPROBANTE_PAGO</span></text> },
+            new() { Titulo = "Fecha", Ordenable = false, Filtrable = false, Celda = c => @<text>@c.FEC_COMPROBANTE_PAGO?.ToString("dd/MM/yyyy")</text> },
+            new() { Titulo = "Descripción", Ordenable = false, Filtrable = false, Celda = c => @<text><span data-celda="descripcion" title="@c.DES_DETALLE">@c.DES_DETALLE</span></text> },
+            new() { Titulo = "Estado", Ordenable = false, Filtrable = false, Celda = c => @<text><span data-celda="estado"><EstadoChip Estado="@(c.DES_ESTADO ?? c.COD_ESTADO_ALIAS)" BackColor="@c.DES_BACKCOLOR" ForeColor="@c.DES_FORECOLOR" /></span></text> },
+            new() { Titulo = "Tipo de operación", Texto = x => Convert.ToString(x.DES_TIPO_OPERACION) ?? "", Orden = x => x.DES_TIPO_OPERACION },
+            new() { Titulo = "Moneda", Texto = x => Convert.ToString(x.COD_MONEDA) ?? "", Orden = x => x.COD_MONEDA },
+            new() { Titulo = "Monto total", Ordenable = false, Filtrable = false, Celda = c => @<text>@c.VAL_TOTAL.ToString("N2")</text>, Alineacion = GridAlineacion.Derecha },
+            new() { Titulo = "", Ordenable = false, Filtrable = false, Celda = c => @<text>@if (!SoloLectura)
+                    {
+                        <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Color="Color.Error" Title="Quitar el anticipo" OnClick="@(() => QuitarAsync(c))" data-accion="anticipo-quitar" />
+                    }</text> },
+    };
+    [Parameter] public decimal NumRegistro { get; set; }
+    [Parameter] public bool SoloLectura { get; set; }
+    /// <summary>Se avisa al documento para que recargue totales y conceptos.</summary>
+    [Parameter] public EventCallback OnCambio { get; set; }
+
+    private List<ComercialRegistroVentaAnticipo> _aplicados = new(), _disponibles = new();
+    private decimal? _sel;
+    private bool _saving;
+    private decimal _cargado;
+    private string Url => $"{ApiRoutes.Comercial.RegistroVentas}/{NumRegistro:0}/anticipos";
+    private decimal TotalAnticipos => _aplicados.Sum(a => a.VAL_TOTAL);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (NumRegistro <= 0 || _cargado == NumRegistro) return;
+        _cargado = NumRegistro;
+        await CargarAsync();
+    }
+
+    private async Task CargarAsync()
+    {
+        try
+        {
+            _aplicados = (await Http.GetFromJsonAsync<ApiResponse<List<ComercialRegistroVentaAnticipo>>>(Url))?.Data ?? new();
+            _disponibles = SoloLectura ? new() : (await Http.GetFromJsonAsync<ApiResponse<List<ComercialRegistroVentaAnticipo>>>($"{Url}/disponibles"))?.Data ?? new();
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialRegistroVentaAnticiposPanel), nameof(CargarAsync)); _aplicados = new(); _disponibles = new(); }
+    }
+
+    private async Task AplicarAsync()
+    {
+        if (_sel is not { } a) return;
+        _saving = true;
+        var resp = await Http.PostAsync($"{Url}/{a:0}", null);
+        _saving = false;
+        if (resp.IsSuccessStatusCode)
+        {
+            Snackbar.Add("Anticipo aplicado a la factura.", Severity.Success);
+            _sel = null;
+            await CargarAsync();
+            await OnCambio.InvokeAsync();
+        }
+        else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ComercialRegistroVentaAnticiposPanel), nameof(AplicarAsync), "No se pudo aplicar el anticipo");
+    }
+
+    private async Task QuitarAsync(ComercialRegistroVentaAnticipo a)
+    {
+        var resp = await Http.DeleteAsync($"{Url}/{a.NUM_REGISTRO:0}");
+        if (resp.IsSuccessStatusCode) { await CargarAsync(); await OnCambio.InvokeAsync(); }
+        else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ComercialRegistroVentaAnticiposPanel), nameof(QuitarAsync), "No se pudo quitar el anticipo");
+    }
+}

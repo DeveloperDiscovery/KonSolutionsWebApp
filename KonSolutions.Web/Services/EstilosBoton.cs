@@ -43,6 +43,26 @@ public static class EstilosBoton
     public const string CancelarPlano =
         "font-weight:700;color:var(--boton-backcolor,var(--ink));";
 
+    /// <summary>Botón secundario con contorno (Actualizar, pestañas sin elegir): el color configurado en texto y borde, sin fondo.</summary>
+    public const string Contorno =
+        "font-weight:700;color:var(--boton-backcolor,var(--ink));border-color:var(--boton-backcolor,var(--ink));";
+
+    /// <summary>Contraste del Confirmar: los mismos colores de la configuracion, invertidos y con borde (Enviar comanda junto a Enviar pendientes).</summary>
+    public const string Contraste =
+        "font-weight:700;background-color:var(--boton-forecolor,var(--paper));color:var(--boton-backcolor,var(--ink));border:2px solid var(--boton-backcolor,var(--ink));";
+
+    /// <summary>Cobrar: fondo verde y letra blanca (no toma el color configurado).</summary>
+    public const string Cobrar = "font-weight:700;background-color:#1f8a4c;color:#ffffff;";
+
+    /// <summary>Dividir cuenta: fondo naranja y letra amarilla.</summary>
+    public const string Dividir = "font-weight:700;background-color:#e8761a;color:#fff3a8;";
+
+    /// <summary>Unir cuenta: fondo gris y letra blanca.</summary>
+    public const string Unir = "font-weight:700;background-color:#6b7684;color:#ffffff;";
+
+    /// <summary>Anular en el panel En preparacion: fondo rojo y letra amarilla (no toma el color configurado, como Eliminar).</summary>
+    public const string Anular = "font-weight:700;background-color:#dc2626;color:#facc15;";
+
     /// <summary>Eliminar NO toma el color configurado: se queda en el rojo de peligro.
     ///
     /// Es deliberado y conviene no "arreglarlo": si el color configurado fuera verde,

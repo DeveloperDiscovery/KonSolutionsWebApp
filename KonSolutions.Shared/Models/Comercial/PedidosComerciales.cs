@@ -26,6 +26,9 @@ public class PedidoComercial
     public string? COD_MONEDA { get; set; }
     public decimal? FAC_TIPO_CAMBIO { get; set; }
     public decimal? NUM_UNIDAD_COMERCIAL { get; set; }
+    public short? COD_SUB_UNIDAD_COMERCIAL { get; set; }
+    /// <summary>Mesa / habitacion / locker (COMERCIAL.UNIDADES_COMERCIALES.NUM_UNIDAD_COMERCIAL) de los pedidos de venta. NUM_UNIDAD_COMERCIAL es la sede de la entidad.</summary>
+    public short? COD_UNIDAD_COMERCIAL { get; set; }
     public decimal? NUM_SECUENCIA_DIRECCION { get; set; }
     public string? COD_CENTRO_COSTO_SOLICITANTE { get; set; }
     public string? COD_CENTRO_COSTO_DESTINO { get; set; }
@@ -69,6 +72,7 @@ public class PedidoComercial
     public string DES_TIPO_DESCUENTO { get; set; } = "";
     public string DES_TIPO_PEDIDO_COMERCIAL { get; set; } = "";
     public string DES_UNIDAD_COMERCIAL { get; set; } = "";
+    public string DES_SUB_UNIDAD_COMERCIAL { get; set; } = "";
     public string DES_TEMPORADA { get; set; } = "";
     public string DES_COLECCION { get; set; } = "";
     public string DES_TIPO_COMPROBANTE_PAGO { get; set; } = "";
@@ -136,6 +140,9 @@ public class PedidoComercialInsertDto
     public string? COD_MONEDA { get; set; }
     public decimal? FAC_TIPO_CAMBIO { get; set; }
     public decimal? NUM_UNIDAD_COMERCIAL { get; set; }
+    public short? COD_SUB_UNIDAD_COMERCIAL { get; set; }
+    /// <summary>Mesa / habitacion / locker (COMERCIAL.UNIDADES_COMERCIALES.NUM_UNIDAD_COMERCIAL) de los pedidos de venta. NUM_UNIDAD_COMERCIAL es la sede de la entidad.</summary>
+    public short? COD_UNIDAD_COMERCIAL { get; set; }
     public decimal? NUM_SECUENCIA_DIRECCION { get; set; }
     public string? COD_CENTRO_COSTO_SOLICITANTE { get; set; }
     public string? COD_CENTRO_COSTO_DESTINO { get; set; }
@@ -181,6 +188,9 @@ public class PedidoComercialUpdateDto
     public string? COD_MONEDA { get; set; }
     public decimal? FAC_TIPO_CAMBIO { get; set; }
     public decimal? NUM_UNIDAD_COMERCIAL { get; set; }
+    public short? COD_SUB_UNIDAD_COMERCIAL { get; set; }
+    /// <summary>Mesa / habitacion / locker (COMERCIAL.UNIDADES_COMERCIALES.NUM_UNIDAD_COMERCIAL) de los pedidos de venta. NUM_UNIDAD_COMERCIAL es la sede de la entidad.</summary>
+    public short? COD_UNIDAD_COMERCIAL { get; set; }
     public decimal? NUM_SECUENCIA_DIRECCION { get; set; }
     public string? COD_CENTRO_COSTO_SOLICITANTE { get; set; }
     public string? COD_CENTRO_COSTO_DESTINO { get; set; }

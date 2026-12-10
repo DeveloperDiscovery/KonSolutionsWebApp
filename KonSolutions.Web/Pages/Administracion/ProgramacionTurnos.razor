@@ -1,0 +1,476 @@
+@page "/administracion/programacion-turnos"
+@attribute [Authorize]
+@using Prog = KONSolutions.Shared.Models.Administracion.ProgramacionTurno
+@using KONSolutions.Shared.Models.Administracion
+@using System.Globalization
+@inject HttpClient Http
+@inject MenuService MenuService
+@inject IJSRuntime JS
+@inject ConfigService ConfigSvc
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inject AccessLogService AccessLog
+@inject ErrorLogService ErrorLog
+
+<PageTitle>Programación de Turnos · @ConfigSvc.Current.NombreApp</PageTitle>
+
+@* PROGRAMACIÓN DE TURNOS como CALENDARIO (mes / semana / día): a cada trabajador se le asigna sucursal, zona, turno y fecha. Cada ficha muestra el turno, la zona, el trabajador y sus CARGOS y ÁREAS (al pasar el mouse sale la ficha completa).
+   Se puede COPIAR la programación de un rango de fechas a otro. *@
+<style>
+    .pg-filtros { align-items:flex-start !important; }
+    .pg-barra { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-bottom:12px; }
+    .pg-titulo-rango { font-weight:700; min-width:220px; text-transform:capitalize; font-size:1.05rem; }
+    .pg-mes { display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+    .pg-cab { padding:6px 8px; font-weight:700; text-align:center; background:var(--mud-palette-primary); color:#fff; font-size:.8rem; text-transform:uppercase; letter-spacing:.04em; }
+    .pg-dia { min-height:116px; overflow:hidden; padding:4px 5px; border-top:1px solid var(--line); border-left:1px solid var(--line); cursor:pointer; display:flex; flex-direction:column; gap:3px; min-width:0; }
+    .pg-dia:nth-child(7n+1) { border-left:0; }
+    .pg-dia:hover { background:var(--mud-palette-action-default-hover); }
+    .pg-otro { opacity:.45; }
+    .pg-hoy .pg-num { background:var(--mud-palette-primary); color:#fff; border-radius:50%; }
+    .pg-num { width:24px; height:24px; display:inline-flex; align-items:center; justify-content:center; font-size:.78rem; font-weight:700; }
+    .pg-chip { border-left:4px solid var(--pg-color); background:color-mix(in srgb, var(--pg-color) 16%, transparent); border-radius:3px; padding:1px 6px; font-size:.72rem; line-height:1.25; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer; }
+    .pg-tcab { border-left:4px solid var(--pg-color); background:color-mix(in srgb, var(--pg-color) 28%, transparent); border-radius:3px; padding:1px 6px; font-size:.7rem; font-weight:700; line-height:1.3; cursor:pointer; display:flex; align-items:center; gap:4px; margin-top:2px; min-width:0; overflow:hidden; }
+    .pg-tcab .t { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .pg-tcab .h { flex:none; font-weight:400; opacity:.75; white-space:nowrap; }
+    .pg-fill { flex:1; display:flex; flex-direction:column; gap:3px; min-width:0; }
+    .pg-tbloq { border-left:4px solid var(--pg-color); background:color-mix(in srgb, var(--pg-color) 24%, transparent); border-radius:3px; padding:2px 6px; margin-top:2px; min-width:0; overflow:hidden; font-size:.7rem; }
+    .pg-tcab2 { display:flex; align-items:center; gap:4px; font-weight:700; line-height:1.3; min-width:0; }
+    .pg-tcab2 .t { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .pg-tcab2 .h { flex:none; font-weight:400; opacity:.75; white-space:nowrap; }
+    .pg-tacc { display:flex; justify-content:flex-end; gap:6px; margin-top:1px; }
+    .pg-pop { position:fixed; left:0; top:0; visibility:hidden; z-index:2000; pointer-events:none; }
+    .pg-pop-fb { visibility:visible; left:auto; right:16px; top:50%; transform:translateY(-50%); }
+    .pg-pop .pg-ficha { margin:0; box-shadow:0 4px 18px rgba(0,0,0,.35); }
+    .pg-cols2 { column-count:2; column-gap:16px; }
+    .pg-cols2 .pg-frow { break-inside:avoid; }
+    .pg-ficha:has(.pg-cols2) { max-width:640px; }
+    .pg-tcab:hover { filter:brightness(.92); }
+    .pg-mas { font-size:.72rem; opacity:.7; padding-left:4px; }
+    .pg-semana { display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); gap:8px; }
+    .pg-col { border:1px solid var(--line); border-radius:6px; min-height:360px; padding:6px; display:flex; flex-direction:column; gap:6px; min-width:0; }
+    .pg-col-cab { font-weight:700; text-align:center; text-transform:capitalize; font-size:.85rem; }
+    .pg-card { border-left:5px solid var(--pg-color); background:color-mix(in srgb, var(--pg-color) 14%, transparent); border-radius:4px; padding:5px 8px; font-size:.78rem; cursor:pointer; min-width:0; }
+    .pg-card b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .pg-sub { opacity:.75; font-size:.7rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .pg-ficha { font-size:.78rem; line-height:1.4; min-width:260px; max-width:330px; background:#f3f3f3; color:#1f2d3d; border-left:5px solid #1976d2; border-radius:4px; margin:-4px -8px; padding:8px 12px; box-shadow:0 2px 10px rgba(0,0,0,.25); }
+    .pg-fcard { padding:2px 0 6px; }
+    .pg-fcard + .pg-fcard { margin-top:8px; border-top:1px solid rgba(31,45,61,.25); padding-top:8px; }
+    .pg-badge { display:inline-block; font-size:.62rem; font-weight:700; letter-spacing:.06em; padding:1px 10px; border:1px solid #1f2d3d; border-radius:10px; text-transform:uppercase; margin-bottom:4px; color:#1f2d3d; background:#fff; }
+    .pg-ftit { font-weight:700; font-size:.9rem; letter-spacing:.01em; color:#1f2d3d; }
+    .pg-fcod { font-family:var(--mud-typography-default-family); color:#6b7785; font-size:.68rem; margin-bottom:4px; }
+    .pg-frow { display:flex; justify-content:space-between; gap:14px; padding:3px 0; border-top:1px solid rgba(31,45,61,.15); }
+    .pg-frow .k { color:#6b7785; flex:none; }
+    .pg-frow .v { text-align:right; min-width:0; color:#1f2d3d; }
+    .pg-ftot { display:flex; justify-content:space-between; gap:14px; padding:5px 8px; margin-top:4px; background:#e1e4e8; border-radius:3px; font-weight:700; color:#1f2d3d; }
+    .pg-turno-cab { display:flex; align-items:center; gap:8px; padding:6px 10px; font-weight:700; border-left:6px solid var(--pg-color); background:color-mix(in srgb, var(--pg-color) 14%, transparent); border-radius:4px; margin-top:10px; }
+</style>
+
+<div class="d-flex align-center gap-3 mb-3 grid-header-compacto">
+    <div class="grid-header-titulo">
+        <TituloPagina Fallback="Programación de Turnos" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        <MudText Class="mono" Style="opacity:.5;font-size:.82rem;color:var(--subtitulo-color,#6b6358);">Schema ADMINISTRACION · @_items.Count programaciones en la vista</MudText>
+    </div>
+    <div style="flex:1"></div>
+    @if (PuedeNuevo)
+    {
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PersonAdd" OnClick="@(() => Asignar(null))">Asignar</MudButton>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.ContentCopy" OnClick="Copiar">Copiar programación</MudButton>
+    }
+    <GridRefreshButton OnRefresh="Cargar" />
+</div>
+
+<div class="pg-barra pg-filtros">
+    <div style="width:260px;"><AriaCombo TItem="ComboboxItem" Items="_sucursales" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_sucursal" ValueChanged="OnSucursal" Label="Sucursal" Class="mb-0" /></div>
+    <div style="width:240px;"><AriaCombo TItem="ComboboxItem" Items="_zonas" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_zona" ValueChanged="OnZona" Label="Zona" Disabled="@string.IsNullOrEmpty(_sucursal)" Class="mb-0" /></div>
+    <div style="width:200px;"><AriaCombo TItem="ComboboxItem" Items="_turnos" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_turno" ValueChanged="OnTurno" Label="Turno" Class="mb-0" /></div>
+    <div style="width:200px;"><AriaCombo TItem="ComboboxItem" Items="_almacenes" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_fAlmacen" ValueChanged="@(v => _fAlmacen = string.IsNullOrWhiteSpace(v) ? null : v)" Label="Almacén" Class="mb-0" /></div>
+    <div style="width:200px;"><AriaCombo TItem="ComboboxItem" Items="_procesos" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_fProceso" ValueChanged="OnFiltroProceso" Label="Proceso" Class="mb-0" /></div>
+    <div style="width:220px;"><AriaCombo TItem="ComboboxItem" Items="LineasFiltro" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_fLinea" ValueChanged="@(v => _fLinea = string.IsNullOrWhiteSpace(v) ? null : v)" Label="Línea de producción" Class="mb-0" /></div>
+    <div style="width:660px;max-width:100%;margin-top:6px;"><BarraBusqueda @bind-Value="_busca" OnSearch="Cargar" Placeholder="Buscar trabajador..." DebounceInterval="400" MaxWidth="660px" Class="mb-0" /></div>
+</div>
+
+<div class="pg-barra">
+    <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" OnClick="@(() => Mover(-1))" Title="Anterior" />
+    <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="Hoy">Hoy</MudButton>
+    <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" OnClick="@(() => Mover(1))" Title="Siguiente" />
+    <div class="pg-titulo-rango">@TituloRango</div>
+    <div style="flex:1"></div>
+    <MudButtonGroup Variant="Variant.Outlined" Size="Size.Small">
+        <MudButton Color="@(_vista == "mes" ? Color.Primary : Color.Default)" Variant="@(_vista == "mes" ? Variant.Filled : Variant.Outlined)" OnClick="@(() => SetVista("mes"))">Mes</MudButton>
+        <MudButton Color="@(_vista == "semana" ? Color.Primary : Color.Default)" Variant="@(_vista == "semana" ? Variant.Filled : Variant.Outlined)" OnClick="@(() => SetVista("semana"))">Semana</MudButton>
+        <MudButton Color="@(_vista == "dia" ? Color.Primary : Color.Default)" Variant="@(_vista == "dia" ? Variant.Filled : Variant.Outlined)" OnClick="@(() => SetVista("dia"))">Día</MudButton>
+    </MudButtonGroup>
+</div>
+
+@if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert> }
+
+@if (_vista == "mes")
+{
+    <div class="pg-mes">
+        @foreach (var n in NombresDias) { <div class="pg-cab">@n</div> }
+        @foreach (var d in DiasRango)
+        {
+            var dia = d; var lista = Visibles(dia);
+            <div class="pg-dia @(dia.Month != _ancla.Month ? "pg-otro" : "") @(dia == DateTime.Today ? "pg-hoy" : "")" @onclick="@(() => Asignar(dia))">
+                <span class="pg-num" @onclick:stopPropagation="true" @onclick="@(() => IrADia(dia))" title="Ver el día">@dia.Day</span>
+                @Grupos(dia, lista, 3)
+            </div>
+        }
+    </div>
+}
+else if (_vista == "semana")
+{
+    <div class="pg-semana">
+        @foreach (var d in DiasRango)
+        {
+            var dia = d;
+            <div class="pg-col" style="@(dia == DateTime.Today ? "border-color:var(--mud-palette-primary);" : "")">
+                <div class="pg-col-cab" @onclick="@(() => IrADia(dia))" style="cursor:pointer;">@dia.ToString("ddd d MMM", _cult)</div>
+                @Grupos(dia, Visibles(dia), 0)
+                @if (PuedeNuevo) { <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Add" OnClick="@(() => Asignar(dia))">Asignar</MudButton> }
+            </div>
+        }
+    </div>
+}
+else
+{
+    var lista = Visibles(_ancla);
+    <MudPaper Elevation="0" Class="pa-3" Style="border:1px solid var(--line);">
+        @if (lista.Count == 0) { <MudText Class="mono" Style="opacity:.55;">Nadie programado este día.</MudText> }
+        @foreach (var g in lista.GroupBy(x => x.COD_TURNO).OrderBy(g => g.First().HOR_INICIO))
+        {
+            var primero = g.First();
+            <div class="pg-turno-cab" style="--pg-color:@ColorTurno(g.Key);">@primero.DES_TURNO <span style="font-weight:400;opacity:.75;">@primero.Horario · @g.Count() trabajador(es)</span>
+            <span style="flex:1;"></span>
+            @if (PuedeNuevo) { <MudIconButton Icon="@Icons.Material.Filled.Add" Size="Size.Small" Title="Asignar a este turno" OnClick="@(() => AsignarGrupo(_ancla, primero))" /> }
+            @if (PuedeModificar) { <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" Title="Modificar la programación de este turno" OnClick="@(() => EditarGrupo(_ancla, primero))" /> }
+            @if (PuedeEliminar) { <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" Title="Eliminar este turno del día" OnClick="@(() => EliminarGrupo(_ancla, g.ToList()))" /> }</div>
+            <MudSimpleTable Dense="true" Hover="true" Elevation="0">
+                <thead><tr><th>Trabajador</th><th>Cargos</th><th>Áreas</th><th>Almacén</th><th>Proceso</th><th>Línea</th><th>Caja</th><th>Zona</th><th style="width:60px;"></th></tr></thead>
+                <tbody>
+                    @foreach (var x in PorAreaCargo(g))
+                    {
+                        var xx = x;
+                        <tr><td>@xx.DES_NOMBRE_COMPLETO</td><td>@xx.DES_CARGOS</td><td>@xx.DES_AREAS</td><td>@(Cod(xx.COD_ALMACEN, xx.DES_ALMACEN))</td><td>@(Cod(xx.COD_PROCESO, xx.DES_PROCESO))</td><td>@(Cod(xx.COD_LINEA_PRODUCCION, xx.DES_LINEA_PRODUCCION))</td><td data-caja="@xx.COD_ENTIDAD_TRABAJADOR">@(Cod(xx.COD_CAJA, xx.DES_CAJA))</td><td>@xx.COD_ZONIFICACION - @xx.DES_ZONIFICACION</td>
+                            <td>@if (PuedeEliminar) { <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" Title="Quitar de la programación" OnClick="@(() => Quitar(xx))" /> }</td></tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        }
+        <MudButton Class="mt-3" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.PersonAdd" OnClick="@(() => Asignar(_ancla))">Asignar a este día</MudButton>
+    </MudPaper>
+}
+
+@if (_fItems is not null)
+{
+    <div id="pg-pop" class="pg-pop @(_fFallback ? "pg-pop-fb" : "")">@FichaProgramacion(_fDia, _fItems)</div>
+}
+
+@code {
+    // ficha flotante de la programación de un turno: queda fija y centrada en la pantalla para que SIEMPRE se vea completa
+    private DateTime _fDia; private List<Prog>? _fItems; private string _fAncla = ""; private bool _fPendiente, _fFallback; private IJSObjectReference? _modFicha;
+    private static string IdBloque(DateTime dia, string turno) => $"pg-b-{dia:yyyyMMdd}-{new string(turno.Where(char.IsLetterOrDigit).ToArray())}";
+    private void MostrarFicha(DateTime dia, List<Prog> items, string ancla) { _fDia = dia; _fItems = items; _fAncla = ancla; _fPendiente = true; }
+    private void OcultarFicha() { _fItems = null; _fPendiente = false; }
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_fPendiente && _fItems is not null)
+        {
+            _fPendiente = false;
+            try
+            {
+                _modFicha ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/programacionFicha.js?v=20261126b");
+                await _modFicha.InvokeVoidAsync("ubicar", _fAncla, "pg-pop");
+                if (_fFallback) { _fFallback = false; StateHasChanged(); }
+            }
+            catch { if (!_fFallback) { _fFallback = true; StateHasChanged(); } }   // sin JS la ficha sale fija a la derecha: nunca se queda oculta
+        }
+    }
+
+    [Parameter] public string CodAplicacion       { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+
+    private static readonly CultureInfo _cult = new("es-PE");
+    private static readonly string[] NombresDias = { "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom" };
+    private static readonly string[] Paleta = { "#2563eb", "#16a34a", "#d97706", "#9333ea", "#dc2626", "#0891b2", "#be185d", "#65a30d", "#7c3aed", "#ea580c" };
+
+    private string _vista = "mes";
+    private DateTime _ancla = DateTime.Today;
+    private string? _sucursal, _zona, _turno, _busca, _rol, _error, _fAlmacen, _fProceso, _fLinea;
+    private List<ComboboxItem> _almacenes = new(), _procesos = new();
+    private List<LineaProc> _lineasTodas = new();
+    private class LineaProc { public string COD_PROCESO { get; set; } = ""; public string COD_LINEA_PRODUCCION { get; set; } = ""; public string? DES_LINEA_PRODUCCION { get; set; } }
+    /// <summary>Líneas de producción para filtrar: las del proceso elegido o, sin proceso, todas.</summary>
+    private List<ComboboxItem> LineasFiltro => _lineasTodas.Where(l => _fProceso is null || l.COD_PROCESO == _fProceso).Select(l => new ComboboxItem { Id = l.COD_LINEA_PRODUCCION, Texto = l.DES_LINEA_PRODUCCION ?? "" }).DistinctBy(l => l.Id).ToList();
+    private void OnFiltroProceso(string? v) { _fProceso = string.IsNullOrWhiteSpace(v) ? null : v; if (_fLinea is not null && !LineasFiltro.Any(l => l.Id == _fLinea)) _fLinea = null; }
+    private List<ComboboxItem> _sucursales = new(), _zonas = new(), _turnos = new();
+    private List<ProgramacionRol> _roles = new();
+    private List<Prog> _items = new();
+
+    // ---------- rango visible ----------
+    private static DateTime Lunes(DateTime d) => d.Date.AddDays(-(((int)d.DayOfWeek + 6) % 7));
+    private (DateTime Desde, DateTime Hasta) Rango => _vista switch
+    {
+        "dia" => (_ancla.Date, _ancla.Date),
+        "semana" => (Lunes(_ancla), Lunes(_ancla).AddDays(6)),
+        _ => (Lunes(new DateTime(_ancla.Year, _ancla.Month, 1)), Lunes(new DateTime(_ancla.Year, _ancla.Month, 1).AddMonths(1).AddDays(-1)).AddDays(6))
+    };
+    private IEnumerable<DateTime> DiasRango { get { var (d, h) = Rango; for (var x = d; x <= h; x = x.AddDays(1)) yield return x; } }
+    private string TituloRango => _vista switch
+    {
+        "dia" => _ancla.ToString("dddd d 'de' MMMM yyyy", _cult),
+        "semana" => $"{Rango.Desde:d MMM} – {Rango.Hasta:d MMM yyyy}",
+        _ => _ancla.ToString("MMMM yyyy", _cult)
+    };
+
+    private List<Prog> Visibles(DateTime dia) => _items.Where(x => x.FEC_TURNO.Date == dia.Date && (_fAlmacen is null || x.COD_ALMACEN == _fAlmacen) && (_fProceso is null || x.COD_PROCESO == _fProceso) && (_fLinea is null || x.COD_LINEA_PRODUCCION == _fLinea) && (_rol is null || (x.DES_CARGOS ?? "").Contains(_rol, StringComparison.OrdinalIgnoreCase)))
+        .OrderBy(x => x.HOR_INICIO).ThenBy(x => x.DES_AREAS).ThenBy(x => x.DES_CARGOS).ThenBy(x => x.DES_NOMBRE_COMPLETO).ToList();
+    private string ColorTurno(string codTurno)
+    {
+        var i = _turnos.FindIndex(t => t.Id == codTurno);
+        if (i < 0) i = Math.Abs(codTurno.GetHashCode());
+        return Paleta[i % Paleta.Length];
+    }
+
+    // ---------- piezas ----------
+    private RenderFragment Chip(Prog x) => @<MudTooltip Placement="Placement.Right" Arrow="true" Delay="120">
+        <ChildContent><div class="pg-chip" style="--pg-color:@ColorTurno(x.COD_TURNO);" @onclick:stopPropagation="true" @onclick="@(() => AbrirFicha(x))">@x.DES_NOMBRE_COMPLETO</div></ChildContent>
+        <TooltipContent>@Ficha(x)</TooltipContent>
+    </MudTooltip>;
+
+    private RenderFragment Tarjeta(Prog x) => @<MudTooltip Placement="Placement.Bottom" Arrow="true" Delay="120">
+        <ChildContent>
+            <div class="pg-card" style="--pg-color:@ColorTurno(x.COD_TURNO);" @onclick="@(() => AbrirFicha(x))">
+                <b>@x.DES_NOMBRE_COMPLETO</b>
+                <div class="pg-sub">@x.DES_TURNO @x.Horario</div>
+                <div class="pg-sub">@x.DES_ZONIFICACION</div>
+                @if (!string.IsNullOrWhiteSpace(x.DES_CARGOS)) { <div class="pg-sub">@x.DES_CARGOS</div> }
+            </div>
+        </ChildContent>
+        <TooltipContent>@Ficha(x)</TooltipContent>
+    </MudTooltip>;
+
+    /// <summary>El día partido por turno: cada turno con su cabecera (clic = asignar a ese turno) y sus trabajadores (clic = ficha / quitar).</summary>
+    private RenderFragment Grupos(DateTime dia, List<Prog> lista, int max) => @<text>
+        @foreach (var g in lista.GroupBy(x => x.COD_TURNO).OrderBy(g => g.First().HOR_INICIO))
+        {
+            var turnoG = g.Key; var items = g.ToList(); var p = items[0];
+            <div id="@IdBloque(dia, turnoG)" @onmouseenter="@(() => MostrarFicha(dia, items, IdBloque(dia, turnoG)))" @onmouseleave="OcultarFicha" style="flex:none;padding-bottom:4px;min-width:0;">
+                    <div class="pg-tbloq" style="--pg-color:@ColorTurno(turnoG);">
+                        <div class="pg-tcab2"><span class="t">@p.DES_TURNO</span><span class="h">@p.Horario · @items.Count</span></div>
+                        <div class="pg-tacc">
+                            @if (PuedeNuevo) { <span @onclick:stopPropagation="true" @onclick="@(() => AsignarGrupo(dia, p))" title="Asignar a este turno" style="display:inline-flex;cursor:pointer;"><MudIcon Icon="@Icons.Material.Filled.Add" Size="Size.Small" /></span> }
+                            @if (PuedeModificar) { <span @onclick:stopPropagation="true" @onclick="@(() => EditarGrupo(dia, p))" title="Modificar la programación de este turno" style="display:inline-flex;cursor:pointer;"><MudIcon Icon="@Icons.Material.Filled.Edit" Size="Size.Small" /></span> }
+                            @if (PuedeEliminar) { <span @onclick:stopPropagation="true" @onclick="@(() => EliminarGrupo(dia, items))" title="Eliminar este turno del día" style="display:inline-flex;cursor:pointer;"><MudIcon Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" /></span> }
+                        </div>
+                    </div>
+            </div>
+        }
+    </text>;
+
+    /// <summary>Tarjeta (ficha) de un trabajador programado: etiqueta del cargo, nombre, código y datos en filas.</summary>
+    private RenderFragment FichaTarjeta(Prog x, bool conFecha) => @<div class="pg-fcard">
+        <span class="pg-badge">@(string.IsNullOrWhiteSpace(x.DES_CARGOS) ? "SIN CARGO" : x.DES_CARGOS.Split(',')[0].Trim())</span>
+        <div class="pg-ftit">@x.DES_NOMBRE_COMPLETO</div>
+        <div class="pg-fcod">@x.COD_ENTIDAD_TRABAJADOR.ToString("0")</div>
+        @if (conFecha) { <div class="pg-frow"><span class="k">Fecha</span><span class="v">@x.FEC_TURNO.ToString("ddd d MMM yyyy", _cult)</span></div> }
+        <div class="pg-frow"><span class="k">Turno</span><span class="v">@x.COD_TURNO - @x.DES_TURNO</span></div>
+        <div class="pg-frow"><span class="k">Sucursal</span><span class="v">@x.DES_SUCURSAL</span></div>
+        <div class="pg-frow"><span class="k">Zona</span><span class="v">@x.COD_ZONIFICACION - @x.DES_ZONIFICACION</span></div>
+        <div class="pg-frow"><span class="k">Cargos</span><span class="v">@(string.IsNullOrWhiteSpace(x.DES_CARGOS) ? "—" : x.DES_CARGOS)</span></div>
+        <div class="pg-frow"><span class="k">Áreas</span><span class="v">@(string.IsNullOrWhiteSpace(x.DES_AREAS) ? "—" : x.DES_AREAS)</span></div>
+        @ExtrasFicha(new[] { x })
+        <div class="pg-ftot"><span>Horario</span><span>@x.Horario</span></div>
+    </div>;
+
+    /// <summary>Almacén, proceso y línea de producción (opcionales): solo se muestran los que tengan dato.</summary>
+    private RenderFragment ExtrasFicha(IEnumerable<Prog> l) => @<text>
+        @foreach (var (k, v) in new[] { ("Almacén", string.Join(", ", l.Where(x => !string.IsNullOrEmpty(x.COD_ALMACEN)).Select(x => $"{x.COD_ALMACEN} - {x.DES_ALMACEN}").Distinct())), ("Proceso", string.Join(", ", l.Where(x => !string.IsNullOrEmpty(x.COD_PROCESO)).Select(x => $"{x.COD_PROCESO} - {x.DES_PROCESO}").Distinct())), ("Línea", string.Join(", ", l.Where(x => !string.IsNullOrEmpty(x.COD_LINEA_PRODUCCION)).Select(x => $"{x.COD_LINEA_PRODUCCION} - {x.DES_LINEA_PRODUCCION}").Distinct())), ("Caja", string.Join(", ", l.Where(x => !string.IsNullOrEmpty(x.COD_CAJA)).Select(x => $"{x.COD_CAJA} - {x.DES_CAJA}").Distinct())) })
+        {
+            if (v.Length > 0) { <div class="pg-frow"><span class="k">@k</span><span class="v">@v</span></div> }
+        }
+    </text>;
+
+    /// <summary>Ficha de TODOS los trabajadores del turno (aparece al pasar el mouse por "+N más").</summary>
+    private RenderFragment FichaDia(DateTime dia, List<Prog> lista) => @<div class="pg-ficha" style="max-height:60vh;overflow:auto;">
+        <div style="font-weight:700;margin-bottom:4px;">@dia.ToString("dddd d 'de' MMMM yyyy", _cult) · @lista.Count asignados</div>
+        @foreach (var x in lista) { @FichaTarjeta(x, false) }
+    </div>;
+
+    /// <summary>Ficha de la PROGRAMACIÓN del día (zona vacía de la celda): por turno, sucursal, zona, fechas desde / hasta y los trabajadores con su cargo.</summary>
+    private RenderFragment FichaProgramacion(DateTime dia, List<Prog> lista) => @<div class="pg-ficha" style="">
+        <div style="font-weight:700;margin-bottom:4px;">Programación del turno · @dia.ToString("dddd d 'de' MMMM yyyy", _cult)</div>
+        @foreach (var g in lista.GroupBy(x => new { x.COD_TURNO, x.COD_SUCURSAL, x.COD_ZONIFICACION }).OrderBy(g => g.First().HOR_INICIO))
+        {
+            var p = g.First(); var (desde, hasta) = RangoGrupo(dia, p);
+            <div class="pg-fcard">
+                <span class="pg-badge">@p.COD_TURNO - @p.DES_TURNO</span>
+                <div class="pg-frow"><span class="k">Sucursal</span><span class="v">@p.DES_SUCURSAL</span></div>
+                <div class="pg-frow"><span class="k">Zona</span><span class="v">@p.COD_ZONIFICACION - @p.DES_ZONIFICACION</span></div>
+                <div class="pg-frow"><span class="k">Desde</span><span class="v">@desde.ToString("ddd d MMM yyyy", _cult)</span></div>
+                <div class="pg-frow"><span class="k">Hasta</span><span class="v">@hasta.ToString("ddd d MMM yyyy", _cult)</span></div>
+                @ExtrasFicha(g)
+                <div class="pg-ftot"><span>Horario</span><span>@p.Horario</span></div>
+                <div style="margin-top:4px;color:#6b7785;">Trabajadores (@g.Count())</div>
+                <div class="@(g.Count() > 8 ? "pg-cols2" : "")">
+                @foreach (var x in PorAreaCargo(g))
+                {
+                    <div class="pg-frow"><span class="v" style="text-align:left;">@x.DES_NOMBRE_COMPLETO</span><span class="k">@(string.IsNullOrWhiteSpace(x.DES_CARGOS) ? "—" : x.DES_CARGOS)</span></div>
+                }
+                </div>
+            </div>
+        }
+    </div>;
+
+    /// <summary>Ficha de la programación (aparece al pasar el mouse).</summary>
+    private RenderFragment Ficha(Prog x) => @<div class="pg-ficha">@FichaTarjeta(x, true)</div>;
+
+    // ---------- carga ----------
+    protected override async Task OnInitializedAsync()
+    {
+        await AccessLog.LogNavegacionAsync("ADMINISTRACION", "ProgramacionTurnos");
+        if (!string.IsNullOrEmpty(CodAplicacion)) { try { await MenuService.AsegurarBotonesFrescosAsync(CodAplicacion, CodOpcionAplicacion); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); } }
+        _sucursales = await Combo(ApiRoutes.Estandar.SucursalesCombobox);
+        _turnos = await Combo(ApiRoutes.Estandar.TurnosTrabajoCombobox);
+        _almacenes = await Combo(ApiRoutes.Logistica.AlmacenesCombobox);
+        _procesos = await Combo(ApiRoutes.Produccion.ProcesosCombobox);
+        try { _lineasTodas = (await Http.GetFromJsonAsync<ApiResponse<List<LineaProc>>>($"{ApiRoutes.Administracion.ProgramacionTurnos}/lineas"))?.Data ?? new(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+        try { _roles = (await Http.GetFromJsonAsync<ApiResponse<List<ProgramacionRol>>>($"{ApiRoutes.Administracion.ProgramacionTurnos}/roles"))?.Data ?? new(); }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ProgramacionTurnos), nameof(OnInitializedAsync)); }
+        await Cargar();
+    }
+
+    private async Task<List<ComboboxItem>> Combo(string ruta)
+    {
+        try { return (await Http.GetFromJsonAsync<ApiResponse<List<ComboboxItem>>>(ruta))?.Data ?? new(); }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ProgramacionTurnos), nameof(Combo)); return new(); }
+    }
+
+    private async Task Cargar()
+    {
+        var (d, h) = Rango;
+        var q = $"?desde={d:yyyy-MM-dd}&hasta={h:yyyy-MM-dd}";
+        if (!string.IsNullOrEmpty(_sucursal)) q += $"&sucursal={Uri.EscapeDataString(_sucursal)}";
+        if (!string.IsNullOrEmpty(_zona)) q += $"&zona={Uri.EscapeDataString(_zona)}";
+        if (!string.IsNullOrEmpty(_turno)) q += $"&turno={Uri.EscapeDataString(_turno)}";
+        if (!string.IsNullOrWhiteSpace(_busca)) q += $"&search={Uri.EscapeDataString(_busca.Trim())}";
+        try
+        {
+            var resp = await Http.GetAsync($"{ApiRoutes.Administracion.ProgramacionTurnos}{q}");
+            var r = await resp.Content.ReadFromJsonAsync<ApiResponse<List<Prog>>>();
+            if (resp.IsSuccessStatusCode) { _items = r?.Data ?? new(); _error = null; }
+            else { _items = new(); _error = r?.Message ?? $"No se pudo cargar la programación ({(int)resp.StatusCode})."; }
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ProgramacionTurnos), nameof(Cargar)); _items = new(); _error = "No se pudo cargar la programación."; }
+    }
+
+    private async Task OnSucursal(string? v)
+    {
+        _sucursal = string.IsNullOrWhiteSpace(v) ? null : v; _zona = null;
+        _zonas = _sucursal is null ? new() : await Combo($"{ApiRoutes.Zonificacion.Zonificaciones}/combobox/{Uri.EscapeDataString(_sucursal)}");
+        await Cargar();
+    }
+    private async Task OnZona(string? v) { _zona = string.IsNullOrWhiteSpace(v) ? null : v; await Cargar(); }
+    private async Task OnTurno(string? v) { _turno = string.IsNullOrWhiteSpace(v) ? null : v; await Cargar(); }
+    private void SetRol(string? r) { _rol = r; }
+    private async Task SetVista(string v) { _vista = v; await Cargar(); }
+    private async Task Hoy() { _ancla = DateTime.Today; await Cargar(); }
+    private async Task IrADia(DateTime d) { _ancla = d; _vista = "dia"; await Cargar(); }
+    private async Task Mover(int n)
+    {
+        _ancla = _vista switch { "dia" => _ancla.AddDays(n), "semana" => _ancla.AddDays(7 * n), _ => _ancla.AddMonths(n) };
+        await Cargar();
+    }
+
+    // ---------- acciones ----------
+    /// <summary>MODIFICAR: abre el diálogo con todo lo ya programado de ese turno (sucursal, zona, fechas y trabajadores) para cambiarlo.</summary>
+    private async Task EditarGrupo(DateTime dia, Prog p)
+    {
+        var (desde, hasta) = RangoGrupo(dia, p);
+        var existentes = _items.Where(x => x.COD_TURNO == p.COD_TURNO && x.COD_ZONIFICACION == p.COD_ZONIFICACION && x.COD_SUCURSAL == p.COD_SUCURSAL && x.FEC_TURNO.Date >= desde && x.FEC_TURNO.Date <= hasta).ToList();
+        var dlg = await DialogService.ShowAsync<ProgramacionTurnosAsignarDialog>("Modificar turno",
+            new DialogParameters { ["Fecha"] = desde, ["SucursalInicial"] = p.COD_SUCURSAL, ["ZonaInicial"] = p.COD_ZONIFICACION, ["TurnoInicial"] = p.COD_TURNO, ["HastaInicial"] = (DateTime?)hasta, ["Existentes"] = existentes },
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        if ((await dlg.Result) is { Canceled: false }) await Cargar();
+    }
+
+    private async Task AsignarGrupo(DateTime dia, Prog p)
+    {
+        var (_, hasta) = RangoGrupo(dia, p);
+        await Asignar(dia, p.COD_TURNO, p.COD_SUCURSAL, p.COD_ZONIFICACION, hasta);
+    }
+
+    /// <summary>Fechas (desde, hasta) seguidas en las que se repite el mismo turno / zona / sucursal que la programación indicada.</summary>
+    private (DateTime desde, DateTime hasta) RangoGrupo(DateTime dia, Prog p)
+    {
+        var fechas = _items.Where(x => x.COD_TURNO == p.COD_TURNO && x.COD_ZONIFICACION == p.COD_ZONIFICACION && x.COD_SUCURSAL == p.COD_SUCURSAL).Select(x => x.FEC_TURNO.Date).ToHashSet();
+        var d = dia.Date; var h = dia.Date;
+        while (fechas.Contains(d.AddDays(-1))) d = d.AddDays(-1);
+        while (fechas.Contains(h.AddDays(1))) h = h.AddDays(1);
+        return (d, h);
+    }
+
+    private async Task Asignar(DateTime? dia, string? turno = null, string? sucursal = null, string? zona = null, DateTime? hasta = null)
+    {
+        var dlg = await DialogService.ShowAsync<ProgramacionTurnosAsignarDialog>("Asignar turno",
+            new DialogParameters { ["Fecha"] = dia ?? (_vista == "dia" ? _ancla : DateTime.Today), ["SucursalInicial"] = sucursal ?? _sucursal, ["ZonaInicial"] = zona ?? _zona, ["TurnoInicial"] = turno ?? _turno, ["HastaInicial"] = hasta },
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        if ((await dlg.Result) is { Canceled: false }) await Cargar();
+    }
+
+    private async Task Copiar()
+    {
+        var (d, h) = Rango;
+        var dlg = await DialogService.ShowAsync<ProgramacionTurnosCopiarDialog>("Copiar programación",
+            new DialogParameters { ["SucursalInicial"] = _sucursal, ["ZonaInicial"] = _zona, ["OrigenDesde"] = d, ["OrigenHasta"] = h },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        if ((await dlg.Result) is { Canceled: false }) await Cargar();
+    }
+
+    private async Task AbrirFicha(Prog x)
+    {
+        var html = $"<b>{System.Net.WebUtility.HtmlEncode(x.DES_NOMBRE_COMPLETO)}</b><br/>{x.FEC_TURNO:dddd d 'de' MMMM yyyy}<br/>Turno: {System.Net.WebUtility.HtmlEncode(x.COD_TURNO + " - " + x.DES_TURNO)} {x.Horario}<br/>"
+                  + $"Sucursal: {System.Net.WebUtility.HtmlEncode(x.DES_SUCURSAL)}<br/>Zona: {System.Net.WebUtility.HtmlEncode(x.COD_ZONIFICACION + " - " + x.DES_ZONIFICACION)}<br/>"
+                  + $"Cargos: {System.Net.WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(x.DES_CARGOS) ? "—" : x.DES_CARGOS)}<br/>Áreas: {System.Net.WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(x.DES_AREAS) ? "—" : x.DES_AREAS)}";
+        var r = await DialogService.ShowMessageBox("Programación", (MarkupString)html, yesText: "Quitar de la programación", cancelText: "Cerrar");
+        if (r == true) await Quitar(x, confirmar: false);
+    }
+
+    private static string Cod(string? cod, string? des) => string.IsNullOrEmpty(cod) ? "" : string.IsNullOrEmpty(des) ? cod : $"{cod} - {des}";
+    private bool PuedeNuevo => PuedeBoton("POST");
+    private bool PuedeModificar => PuedeBoton("PUT");
+    private bool PuedeEliminar => PuedeBoton("DELETE");
+    private bool PuedeBoton(string verbo) => string.IsNullOrEmpty(CodAplicacion) || MenuService.PuedeAsync(CodAplicacion, CodOpcionAplicacion, verbo);
+
+    /// <summary>Trabajadores ordenados por áreas, luego cargos y luego nombre.</summary>
+    private static IEnumerable<Prog> PorAreaCargo(IEnumerable<Prog> l) => l.OrderBy(x => x.DES_AREAS ?? "", StringComparer.OrdinalIgnoreCase).ThenBy(x => x.DES_CARGOS ?? "", StringComparer.OrdinalIgnoreCase).ThenBy(x => x.DES_NOMBRE_COMPLETO ?? "", StringComparer.OrdinalIgnoreCase);
+
+    private static object Clave(Prog x) => new { x.COD_SUCURSAL, x.COD_ZONIFICACION, x.FEC_TURNO, x.COD_TURNO, x.COD_ENTIDAD_TRABAJADOR };
+
+    private Task<HttpResponseMessage> Borrar(string ruta, object cuerpo) =>
+        Http.SendAsync(new HttpRequestMessage(HttpMethod.Delete, ruta) { Content = JsonContent.Create(cuerpo) });
+
+    /// <summary>ELIMINAR un turno del día: quita a todos sus trabajadores (todo o nada).</summary>
+    private async Task EliminarGrupo(DateTime dia, List<Prog> items)
+    {
+        if (items.Count == 0) return;
+        var p = items[0];
+        var ok = await DialogService.ShowMessageBox("Eliminar turno", $"Se elimina el turno {p.DES_TURNO} {p.Horario} del {dia:dd/MM/yyyy} con sus {items.Count} trabajador(es) programado(s). ¿Continuar?", yesText: "Eliminar", cancelText: "Cancelar");
+        if (ok != true) return;
+        var resp = await Borrar($"{ApiRoutes.Administracion.ProgramacionTurnos}/lote", new { ITEMS = items.Select(Clave).ToList() });
+        if (resp.IsSuccessStatusCode) { Snackbar.Add("Turno eliminado de la programación.", Severity.Success); await Cargar(); }
+        else { try { _error = (await resp.Content.ReadFromJsonAsync<ApiResponse<bool>>())?.Message; } catch (Exception exIgn) { Seguro.Ignorar(exIgn); } _error ??= "No se pudo eliminar el turno."; }
+    }
+
+    private async Task Quitar(Prog x, bool confirmar = true)
+    {
+        if (confirmar)
+        {
+            var ok = await DialogService.ShowMessageBox("Quitar de la programación", $"Se quita a {x.DES_NOMBRE_COMPLETO} del turno {x.DES_TURNO} del {x.FEC_TURNO:dd/MM/yyyy}. ¿Continuar?", yesText: "Quitar", cancelText: "Cancelar");
+            if (ok != true) return;
+        }
+        var resp = await Borrar($"{ApiRoutes.Administracion.ProgramacionTurnos}/quitar", Clave(x));
+        if (resp.IsSuccessStatusCode) { Snackbar.Add("Quitado de la programación.", Severity.Success); await Cargar(); }
+        else { try { _error = (await resp.Content.ReadFromJsonAsync<ApiResponse<bool>>())?.Message; } catch (Exception exIgn) { Seguro.Ignorar(exIgn); } _error ??= "No se pudo quitar."; }
+    }
+}

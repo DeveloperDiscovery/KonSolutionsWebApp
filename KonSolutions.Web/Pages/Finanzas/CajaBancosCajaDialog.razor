@@ -1,0 +1,107 @@
+@using System.Globalization
+@using KONSolutions.Shared.Models.Finanzas
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+@* Apertura, cierre y liquidación de la caja (estados 450: PEN, APE, CLO, LIQ). Una caja tiene una sola apertura vigente; en una caja cerrada no se opera. *@
+<MudDialog>
+    <DialogContent>
+        @if (Metodo == CajaBancosReglas.Aperturar)
+        {
+            <AriaCombo TItem="ComboboxItem" Items="_cajasLibres" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_caja" ValueChanged="@(v => _caja = v)" Label="Caja" Obligatorio="true" Class="mb-3" />
+            <MudDatePicker Variant="Variant.Outlined" Label="Fecha de apertura" @bind-Date="_fecha" Editable="true" Required="true" Class="mb-3" data-campo="fecha-apertura" />
+            <AriaCombo TItem="ComboboxItem" Items="_turnos" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_turno" ValueChanged="@(v => _turno = v)" Label="Turno" Obligatorio="true" Class="mb-3" />
+            <AriaCombo TItem="ComboboxItem" Items="_cajeroItems" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_cajero" ValueChanged="@(v => _cajero = v)"
+                       SearchFunc="BuscarCajero" MinCharacters="2" Label="Cajero (nombre o documento)" Obligatorio="true" Class="mb-3" />
+            <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_saldoInicial" Min="0" Format="0.00" Label="Saldo inicial (vacío: el saldo final de la última caja cerrada)" HideSpinButtons="true" Culture="@CultureInfo.InvariantCulture" Class="mb-3" data-campo="saldo-inicial" />
+        }
+        else if (Metodo == CajaBancosReglas.Cerrar)
+        {
+            <MudText Class="mb-3">Se recalculan los ingresos y las salidas con las operaciones no anuladas y la caja queda cerrada: ya no se opera ni se anula en ella.</MudText>
+            <AriaCombo TItem="ComboboxItem" Items="_cajasAbiertas" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_caja" ValueChanged="@(v => _caja = v)" Label="Caja aperturada" Obligatorio="true" Class="mb-3" />
+        }
+        else
+        {
+            <MudText Class="mb-3">Solo se liquida una caja cerrada.</MudText>
+            <AriaCombo TItem="ComboboxItem" Items="_cajasTodas" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_caja" ValueChanged="@(async v => await ElegirCajaLiquidar(v))" Label="Caja" Obligatorio="true" Class="mb-3" />
+            <AriaCombo TItem="ComboboxItem" Items="_cerradas" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_cierre" ValueChanged="@(v => _cierre = v)" Label="Cierre a liquidar (fecha · turno)" Obligatorio="true" Class="mb-3" />
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Cancel())">Cancelar</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_saving || !Listo)" OnClick="Confirmar" data-campo="confirmar-caja">@Metodo</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    /// <summary>Aperturar, Cerrar o Liquidar.</summary>
+    [Parameter] public string Metodo { get; set; } = CajaBancosReglas.Aperturar;
+    [Parameter] public CajaBancoCombos Combos { get; set; } = new();
+
+    private string? _caja, _turno, _cajero, _cierre;
+    private DateTime? _fecha = DateTime.Today;
+    private decimal? _saldoInicial;
+    private bool _saving;
+    private List<ComboboxItem> _cajeroItems = new();
+    private List<CajaBancoCajaSaldo> _saldosCaja = new();
+
+    private List<ComboboxItem> _cajasLibres => Combos.CAJAS.Where(c => !c.FLG_APERTURADA).Select(Caja).ToList();
+    private List<ComboboxItem> _cajasAbiertas => Combos.CAJAS.Where(c => c.FLG_APERTURADA).Select(Caja).ToList();
+    private List<ComboboxItem> _cajasTodas => Combos.CAJAS.Select(Caja).ToList();
+    private List<ComboboxItem> _turnos => Combos.TURNOS.Select(t => new ComboboxItem { Id = t.COD_TURNO, Texto = t.DES_TURNO ?? t.COD_TURNO }).ToList();
+    private List<ComboboxItem> _cerradas => _saldosCaja.Where(s => s.COD_ESTADO_ALIAS == "CLO")
+        .Select(s => new ComboboxItem { Id = $"{s.FEC_CIERRE:yyyy-MM-dd}|{s.COD_TURNO}", Texto = $"{s.FEC_CIERRE:dd/MM/yyyy} · {s.DES_TURNO ?? s.COD_TURNO} · saldo {s.VAL_SALDO_FINAL:N2}" }).ToList();
+    private static ComboboxItem Caja(CajaBancoCaja c) => new() { Id = c.COD_CAJA, Texto = c.DES_CAJA ?? c.COD_CAJA };
+
+    private bool Listo => Metodo switch
+    {
+        CajaBancosReglas.Aperturar => !string.IsNullOrEmpty(_caja) && _fecha is not null && !string.IsNullOrEmpty(_turno) && !string.IsNullOrEmpty(_cajero),
+        CajaBancosReglas.Cerrar => !string.IsNullOrEmpty(_caja),
+        _ => !string.IsNullOrEmpty(_caja) && !string.IsNullOrEmpty(_cierre)
+    };
+
+    private async Task<IEnumerable<ComboboxItem>> BuscarCajero(string? texto, CancellationToken ct)
+    {
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<CajaBancoBusqueda>>>($"{ApiRoutes.Finanzas.CajaBancos}/entidades?search={Uri.EscapeDataString(texto ?? "")}", ct);
+            _cajeroItems = (r?.Data ?? new()).Select(x => new ComboboxItem { Id = x.Id ?? "", Texto = x.Texto ?? "" }).ToList();
+            return _cajeroItems;
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(CajaBancosCajaDialog), nameof(BuscarCajero)); return Enumerable.Empty<ComboboxItem>(); }
+    }
+
+    private async Task ElegirCajaLiquidar(string? v)
+    {
+        _caja = v; _cierre = null; _saldosCaja = new();
+        if (string.IsNullOrEmpty(v)) return;
+        try { var r = await Http.GetFromJsonAsync<ApiResponse<List<CajaBancoCajaSaldo>>>($"{ApiRoutes.Finanzas.CajaBancos}/cajas/{Uri.EscapeDataString(v)}/saldos"); _saldosCaja = r?.Data ?? new(); }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(CajaBancosCajaDialog), nameof(ElegirCajaLiquidar)); }
+    }
+
+    private async Task Confirmar()
+    {
+        _saving = true;
+        var ruta = $"{ApiRoutes.Finanzas.CajaBancos}/cajas/{Uri.EscapeDataString(_caja!)}";
+        HttpResponseMessage resp;
+        string ok;
+        if (Metodo == CajaBancosReglas.Aperturar)
+        {
+            resp = await Http.PutAsJsonAsync($"{ruta}/apertura", new CajaBancoAperturaDto { FEC_CIERRE = _fecha, COD_TURNO = _turno, COD_ENTIDAD_CAJERO = decimal.TryParse(_cajero, NumberStyles.Number, CultureInfo.InvariantCulture, out var c) ? c : null, VAL_SALDO_INICIAL = _saldoInicial });
+            ok = "Caja aperturada.";
+        }
+        else if (Metodo == CajaBancosReglas.Cerrar) { resp = await Http.PutAsync($"{ruta}/cierre", null); ok = "Caja cerrada."; }
+        else
+        {
+            var p = (_cierre ?? "|").Split('|');
+            resp = await Http.PutAsJsonAsync($"{ruta}/liquidacion", new CajaBancoLiquidacionDto { FEC_CIERRE = DateTime.TryParse(p[0], CultureInfo.InvariantCulture, DateTimeStyles.None, out var f) ? f : null, COD_TURNO = p.Length > 1 ? p[1] : null });
+            ok = "Caja liquidada.";
+        }
+        _saving = false;
+        if (resp.IsSuccessStatusCode) { Snackbar.Add(ok, Severity.Success); MudDialog.Close(DialogResult.Ok(true)); }
+        else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(CajaBancosCajaDialog), nameof(Confirmar));
+    }
+}

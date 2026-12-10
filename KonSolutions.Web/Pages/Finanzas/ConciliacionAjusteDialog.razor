@@ -1,0 +1,51 @@
+@using System.Globalization
+@using KONSolutions.Shared.Models.Finanzas
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+@* Ajuste: la linea del banco no tiene operacion en libros (comision, interes, ITF...). Se registra la operacion de banco con el tipo elegido y queda conciliada con la linea. *@
+<MudDialog>
+    <DialogContent>
+        <MudText Class="mb-3" data-campo="linea">@Linea.FEC_MOVIMIENTO.ToString("dd/MM/yyyy") · @Linea.DES_GLOSA · <b>@(Linea.VAL_FIRMADO >= 0 ? "+" : "-")@Math.Abs(Linea.VAL_FIRMADO).ToString("N2", CultureInfo.InvariantCulture)</b></MudText>
+        @if (_tipos.Count == 0)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" data-aviso="sin-tipos">No hay tipos de operación de banco @(Linea.VAL_FIRMADO >= 0 ? "de ingreso" : "de salida") para el ajuste: créalos en Tipos de Operación (clase BANCO, marcados como Banco, sin transferencia ni pago a entidad).</MudAlert>
+        }
+        <AriaCombo TItem="ComboboxItem" Items="_tipos" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_tipo" ValueChanged="@(v => _tipo = v)" Label="Tipo de operación del ajuste" Obligatorio="true" Class="mb-3" />
+        @if (SinNumero)
+        {
+            <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_numero" Min="0" Format="0" Label="N° de operación bancaria (la línea no lo trae)" Required="true" HideSpinButtons="true" Class="mb-3" Culture="@CultureInfo.InvariantCulture" data-campo="numero" />
+        }
+        <MudTextField T="string" @bind-Value="_obs" Label="Observación (opcional)" Variant="Variant.Outlined" Lines="2" MaxLength="1000" Immediate="true" data-campo="observacion" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Cancel())">Cancelar</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_saving || string.IsNullOrWhiteSpace(_tipo) || (SinNumero && _numero is null))" OnClick="Guardar" data-campo="confirmar-ajuste">Registrar ajuste</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public decimal NumExtracto { get; set; }
+    [Parameter] public ExtractoLinea Linea { get; set; } = new();
+    [Parameter] public List<ConciliacionTipoAjuste> Tipos { get; set; } = new();
+
+    private string? _tipo, _obs;
+    private decimal? _numero;
+    private bool _saving;
+    private bool SinNumero => !decimal.TryParse(Linea.NUM_OPERACION_BANCARIA, NumberStyles.None, CultureInfo.InvariantCulture, out _);
+    // un abono necesita un tipo de ingreso; un cargo, uno de salida
+    private List<ComboboxItem> _tipos => Tipos.Where(t => t.FLG_POSITIVO == (Linea.VAL_FIRMADO >= 0)).Select(t => new ComboboxItem { Id = t.COD_TIPO_OPERACION, Texto = t.DES_TIPO_OPERACION ?? t.COD_TIPO_OPERACION }).ToList();
+
+    private async Task Guardar()
+    {
+        _saving = true;
+        var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Finanzas.ConciliacionBancaria}/extractos/{NumExtracto:0}/ajuste",
+            new ConciliacionAjusteDto { NUM_LINEA = Linea.NUM_LINEA, COD_TIPO_OPERACION = _tipo, DES_OBSERVACION = _obs, NUM_OPERACION_BANCARIA = SinNumero ? _numero : null });
+        _saving = false;
+        if (resp.IsSuccessStatusCode) { Snackbar.Add("Ajuste registrado y conciliado.", Severity.Success); MudDialog.Close(DialogResult.Ok(true)); }
+        else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ConciliacionAjusteDialog), nameof(Guardar));
+    }
+}

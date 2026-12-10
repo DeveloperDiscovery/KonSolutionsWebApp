@@ -1,0 +1,178 @@
+@using System.Globalization
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Shared.Common
+@using System.Net.Http.Json
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+@*
+    Pestaña "Factura afectada" de una nota de crédito o de débito (tipo de operación con Devolución o Cargo), como la del Registro de Compras.
+    Se elige la factura o boleta que la nota corrige (emitida o aceptada, del mismo cliente y moneda, que no sea otra nota), el tipo de nota (catálogos SUNAT 09 crédito / 10 débito) y el sustento.
+    Con la factura elegida se ven sus datos y sus líneas, y se pueden traer a la nota. Las reglas las valida el SQL (script 208).
+*@
+
+@if (NumRegistro <= 0)
+{
+    <MudAlert Severity="Severity.Info" Dense="true" data-aviso="sin-cabecera">Crea el borrador de la nota para indicar la factura afectada.</MudAlert>
+}
+else if (Cabecera.NUM_REGISTRO_ORIGEN is null)
+{
+    @if (SoloLectura)
+    {
+        <MudText Class="mono" Style="opacity:.6;" data-vacio="factura-afectada">La nota no tiene factura afectada.</MudText>
+    }
+    else
+    {
+        <MudGrid Spacing="2">
+            <MudItem xs="12" md="6">
+                <MudSelect T="decimal?" @bind-Value="_sel" Label="Factura o boleta afectada" Variant="Variant.Outlined" Clearable="true" data-campo="factura-afectable">
+                    @foreach (var f in _afectables)
+                    {
+                        <MudSelectItem T="decimal?" Value="@((decimal?)f.NUM_REGISTRO)">@($"{f.DES_TIPO_COMPROBANTE_PAGO} {f.NUM_COMPROBANTE_PAGO} · {f.FEC_COMPROBANTE_PAGO:dd/MM/yyyy} · {f.COD_MONEDA} {f.VAL_TOTAL:N2}")</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <AriaCombo TItem="ComboboxItem" Items="TiposNota" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)" Value="@_tipoNota" ValueChanged="@(v => _tipoNota = v)" Label="Tipo de nota" Obligatorio="true" Class="mb-1" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudTextField T="string" Variant="Variant.Outlined" Label="Sustento de la nota" MaxLength="250" @bind-Value="_sustento" Immediate="true" Lines="2" data-campo="sustento" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.Link" Disabled="@(_sel is null || _saving)" OnClick="AsociarAsync" data-accion="factura-afectada-asociar">Asociar la factura afectada</MudButton>
+            </MudItem>
+        </MudGrid>
+        @if (_afectables.Count == 0)
+        {
+            <MudText Class="mono mt-2" Style="opacity:.55;font-size:.8rem;" data-vacio="afectables">No hay facturas ni boletas para afectar: tienen que estar emitidas o aceptadas, ser de este cliente y moneda, y no ser otra nota.</MudText>
+        }
+    }
+}
+else
+{
+    <MudPaper Elevation="0" Class="pa-3 mb-3" Style="border:1px solid var(--line);" data-panel="factura-afectada">
+        <div class="d-flex align-center gap-3 flex-wrap">
+            <MudIcon Icon="@Icons.Material.Filled.Receipt" Color="Color.Primary" />
+            <div>
+                <div>Factura afectada <b class="mono" data-campo="origen-numero">@Cabecera.NUM_COMPROBANTE_ORIGEN</b></div>
+                @if (_origen is not null)
+                {
+                    <div class="mono" style="opacity:.7;font-size:.82rem;">@_origen.Cabecera.DES_TIPO_COMPROBANTE_PAGO · @_origen.Cabecera.FEC_COMPROBANTE_PAGO?.ToString("dd/MM/yyyy") · @_origen.Cabecera.COD_MONEDA @((_origen.Cabecera.VAL_TOTAL ?? 0).ToString("N2", CultureInfo.InvariantCulture)) · @_origen.Cabecera.DES_ESTADO</div>
+                }
+                <div style="font-size:.85rem;">Tipo de nota <b>@Cabecera.COD_TIPO_NOTA</b> · @Cabecera.DES_SUSTENTO_NOTA</div>
+            </div>
+            <MudSpacer />
+            @if (!SoloLectura)
+            {
+                <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.PlaylistAdd" OnClick="TraerLineasAsync" Disabled="_saving" data-accion="traer-lineas-factura">Traer las líneas de la factura</MudButton>
+                <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" StartIcon="@Icons.Material.Filled.LinkOff" OnClick="QuitarAsync" Disabled="_saving" data-accion="factura-afectada-quitar">Quitar</MudButton>
+            }
+        </div>
+    </MudPaper>
+    <MudText Typo="Typo.subtitle2" Class="mb-1">Líneas de la factura afectada</MudText>
+    <MudSimpleTable Dense="true" Striped="true" Style="max-height:320px;overflow:auto;">
+        <thead><tr><th>#</th><th>Producto</th><th style="text-align:right;">Cantidad</th><th>Unidad</th><th style="text-align:right;">Precio</th><th style="text-align:right;">Total</th></tr></thead>
+        <tbody>
+        @foreach (var l in _origen?.Lineas ?? new())
+        {
+            <tr data-linea-origen="@l.NUM_SECUENCIA">
+                <td class="mono">@l.NUM_SECUENCIA</td><td>@l.COD_PRODUCTO @l.DES_PRODUCTO</td>
+                <td class="mono" style="text-align:right;">@l.CAN_PRODUCTO?.ToString("0.######", CultureInfo.InvariantCulture)</td><td>@l.COD_UNIDAD_MEDIDA</td>
+                <td class="mono" style="text-align:right;">@l.PRE_UNITARIO?.ToString("0.00####", CultureInfo.InvariantCulture)</td><td class="mono" style="text-align:right;">@l.VAL_TOTAL?.ToString("N2", CultureInfo.InvariantCulture)</td>
+            </tr>
+        }
+        @if ((_origen?.Lineas.Count ?? 0) == 0) { <tr><td colspan="6" style="opacity:.55;">Sin líneas.</td></tr> }
+        </tbody>
+    </MudSimpleTable>
+}
+
+@code {
+    [Parameter] public decimal NumRegistro { get; set; }
+    /// <summary>La cabecera de la nota (trae la factura afectada, el tipo de nota y el sustento si ya los tiene).</summary>
+    [Parameter] public ComercialRegistroVenta Cabecera { get; set; } = new();
+    [Parameter] public bool SoloLectura { get; set; }
+    /// <summary>Nota de débito (catálogo 10); si no, de crédito (catálogo 09).</summary>
+    [Parameter] public bool EsDebito { get; set; }
+    /// <summary>Las líneas que la nota ya tiene (para no repetirlas al traer las de la factura).</summary>
+    [Parameter] public int LineasActuales { get; set; }
+    [Parameter] public EventCallback OnCambio { get; set; }
+
+    private List<ComercialRegistroVentaFacturaAfectable> _afectables = new();
+    private ComercialRegistroVentaDocumento? _origen;
+    private decimal? _sel;
+    private string? _tipoNota, _sustento;
+    private bool _saving;
+    private (decimal Num, decimal? Origen) _cargado;
+
+    private static readonly (string, string)[] Credito = { ("01", "Anulación de la operación"), ("02", "Anulación por error en el RUC"), ("03", "Corrección por error en la descripción"), ("04", "Descuento global"), ("05", "Descuento por ítem"),
+        ("06", "Devolución total"), ("07", "Devolución por ítem"), ("08", "Bonificación"), ("09", "Disminución en el valor"), ("10", "Otros conceptos"), ("11", "Ajustes de operaciones de exportación"), ("12", "Ajustes afectos al IVAP"), ("13", "Corrección del monto neto pendiente de pago") };
+    private static readonly (string, string)[] Debito = { ("01", "Intereses por mora"), ("02", "Aumento en el valor"), ("03", "Penalidades / otros conceptos"), ("11", "Ajustes de operaciones de exportación"), ("12", "Ajustes afectos al IVAP") };
+    private List<ComboboxItem> TiposNota => (EsDebito ? Debito : Credito).Select(x => new ComboboxItem { Id = x.Item1, Texto = $"{x.Item1} · {x.Item2}" }).ToList();
+    private string Url => $"{ApiRoutes.Comercial.RegistroVentas}/{NumRegistro:0}";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (NumRegistro <= 0 || _cargado == (NumRegistro, Cabecera.NUM_REGISTRO_ORIGEN)) return;
+        _cargado = (NumRegistro, Cabecera.NUM_REGISTRO_ORIGEN);
+        await CargarAsync();
+    }
+
+    private async Task CargarAsync()
+    {
+        try
+        {
+            if (Cabecera.NUM_REGISTRO_ORIGEN is { } o) { _origen = await Http.SafeGetAsync<ComercialRegistroVentaDocumento>($"{ApiRoutes.Comercial.RegistroVentas}/{o:0}"); _afectables = new(); }
+            else if (!SoloLectura) _afectables = (await Http.GetFromJsonAsync<ApiResponse<List<ComercialRegistroVentaFacturaAfectable>>>($"{Url}/factura-afectada/disponibles"))?.Data ?? new();
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialRegistroVentaFacturaAfectadaPanel), nameof(CargarAsync)); _afectables = new(); }
+    }
+
+    private async Task AsociarAsync()
+    {
+        if (_sel is not { } o) return;
+        if (string.IsNullOrWhiteSpace(_tipoNota) || string.IsNullOrWhiteSpace(_sustento)) { await ErrorDialogHelper.MostrarAvisoAsync("Indica el tipo de nota y escribe el sustento.", DialogService, nameof(ComercialRegistroVentaFacturaAfectadaPanel)); return; }
+        _saving = true;
+        try
+        {
+            var resp = await Http.PutAsJsonAsync($"{Url}/factura-afectada", new ComercialRegistroVentaFacturaAfectadaAsociar { NUM_REGISTRO_ORIGEN = o, COD_TIPO_NOTA = _tipoNota!, DES_SUSTENTO_NOTA = _sustento!.Trim() });
+            if (resp.IsSuccessStatusCode) { Snackbar.Add("Factura afectada indicada.", Severity.Success); _sel = null; await OnCambio.InvokeAsync(); }
+            else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ComercialRegistroVentaFacturaAfectadaPanel), nameof(AsociarAsync), "No se pudo indicar la factura afectada");
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task QuitarAsync()
+    {
+        _saving = true;
+        try
+        {
+            var resp = await Http.DeleteAsync($"{Url}/factura-afectada");
+            if (resp.IsSuccessStatusCode) { _origen = null; await OnCambio.InvokeAsync(); }
+            else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ComercialRegistroVentaFacturaAfectadaPanel), nameof(QuitarAsync), "No se pudo quitar la factura afectada");
+        }
+        finally { _saving = false; }
+    }
+
+    /// <summary>Copia las líneas de la factura a la nota (cantidades y precios de la factura; después se ajustan con «Modificar»).</summary>
+    private async Task TraerLineasAsync()
+    {
+        if (_origen is null || _origen.Lineas.Count == 0) return;
+        if (LineasActuales > 0 && await DialogService.ShowMessageBox("Traer las líneas", $"La nota ya tiene {LineasActuales} línea(s): se agregarán también las de la factura. ¿Continuar?", yesText: "Traer", cancelText: "Cancelar") is not true) return;
+        _saving = true;
+        var n = 0;
+        try
+        {
+            foreach (var l in _origen.Lineas)
+            {
+                var cuerpo = new { NUM_REGISTRO = NumRegistro, NUM_SECUENCIA = 0, l.COD_PRODUCTO, l.DES_PRODUCTO_COMPROBANTE, l.CAN_PRODUCTO, l.COD_UNIDAD_MEDIDA, PRE_UNITARIO = l.PRE_UNITARIO ?? 0m, l.TAS_DESCUENTO };
+                var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Comercial.RegistroVentas}/lineas", cuerpo);
+                if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ComercialRegistroVentaFacturaAfectadaPanel), nameof(TraerLineasAsync), $"No se pudo traer la línea {l.NUM_SECUENCIA}" + (n > 0 ? $" (antes se trajeron {n})" : "")); break; }
+                n++;
+            }
+        }
+        finally { _saving = false; }
+        if (n > 0) { Snackbar.Add($"{n} línea(s) traída(s) de la factura.", Severity.Success); await OnCambio.InvokeAsync(); }
+    }
+}

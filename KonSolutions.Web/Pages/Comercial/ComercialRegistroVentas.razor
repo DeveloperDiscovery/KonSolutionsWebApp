@@ -1,0 +1,438 @@
+@page "/comercial/registro-ventas"
+@attribute [Authorize]
+@using System.Globalization
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Shared.Common
+@using Modelo = KONSolutions.Shared.Models.Comercial.ComercialRegistroVenta
+@inject ISnackbar Snackbar
+@inject HttpClient Http
+@inject ConfigService ConfigSvc
+@inject IDialogService DialogService
+@inject AccessLogService AccessLog
+@inject ControlCambiosClientService Cambios
+@inject ShortcutService ShortcutSvc
+@inject IJSRuntime JS
+@implements IDisposable
+@inject ErrorLogService ErrorLog
+
+<PageTitle>Registro de Ventas · @ConfigSvc.Current.NombreApp</PageTitle>
+
+@* REGISTRO DE VENTAS (clase VNTAS): los comprobantes EMITIDOS (factura, boleta, notas). Nacen en borrador (a mano o desde un pedido de venta), se EMITEN (serie y numero), se les genera el XML firmado para SUNAT
+   y, si hace falta, se corrigen con una nota de credito o de debito o se anulan. Un comprobante emitido ya no se edita. *@
+
+<div class="d-flex align-center gap-3 mb-4 grid-header-compacto">
+    <div class="grid-header-titulo">
+        <TituloPagina Fallback="Registro de Ventas" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        <MudText Class="mono" Style="opacity:.5;font-size:.82rem;color:var(--subtitulo-color,#6b6358);">Schema FINANZAS · @_items.Count comprobantes</MudText>
+    </div>
+    <BarraBusqueda @bind-Value="_search" OnSearch="Load" Placeholder="Buscar por número, cliente o RUC..." DebounceInterval="400" MaxWidth="560px" Class="grid-header-search" />
+    <AriaCombo TItem="ComboboxItem" Items="_tiposOperacion" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)"
+               Value="@_codTipoOperacion" ValueChanged="OnCambioTipoOperacion" Label="Tipo de operación" Class="mb-0" Style="min-width:240px;max-width:320px;margin-top:0;" />
+    <AriaCombo TItem="ComboboxItem" Items="_estados" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)"
+               Value="@_estado" ValueChanged="CambiarEstado" Label="Estado" Class="mb-0" Style="min-width:200px;max-width:260px;margin-top:0;" />
+    <GridClearFiltersButton OnClear="LimpiarTodosFiltros" HasFilters="@(HayFiltros || HayFiltrosLote)" />
+    <div class="grid-header-divider"></div>
+    <div class="d-flex gap-2">
+        <GridRefreshButton OnRefresh="Load" />
+        <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Header" OnAccion="OnAccionHeader" />
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_codClaseOperacion) && !string.Equals(_codClaseOperacion, "VNTAS", StringComparison.OrdinalIgnoreCase))
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" data-aviso="clase-distinta">Esta opción de menú tiene la clase de operación <b>@_codClaseOperacion</b>, pero esta pantalla es de ventas: el parámetro debe ser <code>COD_CLASE_OPERACION = 'VNTAS'</code>.</MudAlert>
+}
+@if (_combos.TIPOS_OPERACION.Count == 0 && _combosCargados)
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" data-aviso="sin-tipos">La clase de operación VNTAS no tiene tipos de operación: corre el script 208 o créalos en Estándar → Tipos de operación.</MudAlert>
+}
+
+<MudTabs @bind-ActivePanelIndex="_tab" Elevation="0" Rounded="false" ApplyEffectsToContainer="true" PanelClass="pt-3" KeepPanelsAlive="true">
+    <MudTabPanel Text="@_tituloLista" Icon="@Icons.Material.Filled.Receipt" Disabled="@_enDocumento">
+<MudPaper Elevation="0" Style="border:1px solid var(--line);">
+    <div data-resizable-grid="registro-ventas" style="position:relative;">
+    <MudDataGrid T="Modelo" Items="Visibles" Dense="true" Hover="true" Striped="true" Height="100%" FixedHeader="true" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica">
+        <Columns>
+            @foreach (var (col, titulo, ancho) in _cols)
+            {
+                var c = col;
+                <TemplateColumn Sortable="false" Title="@titulo" Width="@ancho">
+                    <HeaderTemplate>
+                        <div class="d-flex align-center gap-1"><EncabezadoOrdenable Texto="@titulo" Activo="@(_ordenCol == c)" Ascendente="_ordenAsc" OnClick="@(() => ToggleOrden(c))" />
+                            <FiltroExcelColumna T="Modelo" ItemsBase="@Base(c)" ValorDe="@(x => Valor(x, c))"
+                                                ValoresActivos="_filtros.GetValueOrDefault(c)" ValoresActivosChanged="@(v => Filtro(c, v))" />
+                        </div>
+                    </HeaderTemplate>
+                    <CellTemplate>@switch (c)
+                    {
+                        case 6: <span style="display:block;text-align:right;">@Valor(context.Item, c)</span> break;
+                        case 7: <MudChip T="string" Size="Size.Small" Style="@Estilo(context.Item)">@context.Item.DES_ESTADO</MudChip> break;
+                        case 8: <EstadoEtiqueta Texto="@context.Item.DES_ESTADO_PAGO" ColorFondo="@context.Item.DES_BACKCOLOR_PAGO" ColorTexto="@context.Item.DES_FORECOLOR_PAGO" data-celda="estado-pago" /> break;
+                        case 9: <EstadoEtiqueta Texto="@context.Item.DES_ESTADO_CONCILIACION" ColorFondo="@context.Item.DES_BACKCOLOR_CONCILIACION" ColorTexto="@context.Item.DES_FORECOLOR_CONCILIACION" data-celda="estado-conciliacion" /> break;
+                        default: @Valor(context.Item, c) break;
+                    }</CellTemplate>
+                </TemplateColumn>
+            }
+            <TemplateColumn Title="Acciones" Sortable="false">
+                <CellTemplate>
+                    @{ var item = context.Item; }
+                    <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion"
+                                     Zona="@AccionesBotones.ZonaBotones.Grilla" OnAccion="@(b => OnAccionGrilla(item, b))" Fila="@item"
+                                     Filtro="@(b => BotonAplica(b, item))" />
+                </CellTemplate>
+            </TemplateColumn>
+        </Columns>
+        <NoRecordsContent><MudText Class="pa-6 mono" Style="opacity:.5;">Sin comprobantes.</MudText></NoRecordsContent>
+        <PagerContent><MudDataGridPager T="Modelo" /></PagerContent>
+    </MudDataGrid>
+    <div class="grid-resize-handle"></div>
+    </div>
+</MudPaper>
+    </MudTabPanel>
+    <MudTabPanel Text="@_tituloDocumento" Icon="@Icons.Material.Filled.Description" Disabled="@(!_enDocumento)">
+        @if (_enDocumento)
+        {
+            <ComercialRegistroVentaPanel @key="@(_docItem?.NUM_REGISTRO ?? 0m)" Item="_docItem" Modo="_docModo" Combos="_combos" CodTipoOperacionSugerido="@_codTipoOperacion"
+                                             CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Flujo="Flujo" OnCerrar="CerrarDocumento" OnAbrir="AbrirPorNumero" />
+        }
+    </MudTabPanel>
+    <MudTabPanel Text="Resúmenes y bajas SUNAT" Icon="@Icons.Material.Filled.CloudSync" Disabled="@_enDocumento">
+    <MudPaper Elevation="0" Style="border:1px solid var(--line);">
+        <div class="d-flex align-center gap-2 pa-2 flex-wrap">
+            <MudText Typo="Typo.caption" Class="mono" Style="opacity:.6;">SUNAT recibe las boletas en un resumen diario y las bajas de facturas en una comunicación de baja. Arma el lote, envíalo y consulta el ticket.</MudText>
+            <MudSpacer />
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Summarize" OnClick="@(() => NuevoLote("RC"))" data-campo="nuevo-rc">Resumen diario de boletas</MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Warning" StartIcon="@Icons.Material.Filled.RemoveCircleOutline" OnClick="@(() => NuevoLote("RA"))" data-campo="nuevo-ra">Comunicación de baja</MudButton>
+            <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" OnClick="LoadLotes" Title="Actualizar" />
+        </div>
+        <div data-resizable-grid="lotes-sunat" style="position:relative;">
+    <MudDataGrid T="ComercialResumenSunat" Items="VisiblesLote" Dense="true" Hover="true" Striped="true" Height="100%" FixedHeader="true" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica">
+        <Columns>
+            @foreach (var (col, titulo, ancho) in _colsLote)
+            {
+                var c = col;
+                <TemplateColumn Sortable="false" Title="@titulo" Width="@ancho">
+                    <HeaderTemplate>
+                        <div class="d-flex align-center gap-1"><EncabezadoOrdenable Texto="@titulo" Activo="@(_ordenColLote == c)" Ascendente="_ordenAscLote" OnClick="@(() => ToggleOrdenLote(c))" />
+                            <FiltroExcelColumna T="ComercialResumenSunat" ItemsBase="@BaseLote(c)" ValorDe="@(x => ValorLote(x, c))"
+                                                ValoresActivos="_filtrosLote.GetValueOrDefault(c)" ValoresActivosChanged="@(v => FiltroLote(c, v))" />
+                        </div>
+                    </HeaderTemplate>
+                    <CellTemplate>@switch (c)
+                    {
+                        case 4: <MudChip T="string" Size="Size.Small" Color="@ColorLote(context.Item.COD_ESTADO)">@NombreLote(context.Item.COD_ESTADO)</MudChip> break;
+                        default: @ValorLote(context.Item, c) break;
+                    }</CellTemplate>
+                </TemplateColumn>
+            }
+            <TemplateColumn Title="Acciones" Sortable="false" Width="180px">
+                    <CellTemplate>
+                        @{ var l = context.Item; }
+                        @if (l.COD_ESTADO.Trim() is "PEN" or "REC") { <MudIconButton Icon="@Icons.Material.Filled.CloudUpload" Size="Size.Small" Color="Color.Success" Title="Enviar el lote a SUNAT" OnClick="@(() => EnviarLote(l))" data-campo="enviar-lote" /> }
+                        @if (l.COD_ESTADO.Trim() == "ENV") { <MudIconButton Icon="@Icons.Material.Filled.Sync" Size="Size.Small" Color="Color.Info" Title="Consultar el ticket" OnClick="@(() => ConsultarLote(l))" data-campo="consultar-lote" /> }
+                        <MudIconButton Icon="@Icons.Material.Filled.Code" Size="Size.Small" Title="Descargar el XML del lote" OnClick="@(() => Descargar($"resumenes/{l.NUM_RESUMEN}/xml", $"{l.DES_IDENTIFICADOR}.xml"))" data-campo="xml-lote" />
+                    </CellTemplate>
+                </TemplateColumn>
+            </Columns>
+            <NoRecordsContent><MudText Class="pa-6 mono" Style="opacity:.5;">Sin lotes.</MudText></NoRecordsContent>
+            <PagerContent><MudDataGridPager T="ComercialResumenSunat" /></PagerContent>
+        </MudDataGrid>
+    <div class="grid-resize-handle"></div>
+    </div>
+    </MudPaper>
+    </MudTabPanel>
+</MudTabs>
+
+@code {
+    [Parameter] public string CodAplicacion { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+    /// <summary>Nombre de la opción de menú con la que se abrió la pantalla, en cascada desde WorkspaceTabHost.</summary>
+    [CascadingParameter(Name = "TituloOpcion")] public string? TituloOpcion { get; set; }
+
+    private Func<Task>? _onCambio;
+    private List<Modelo> _items = new();
+    private ComercialRegistroVentaCombos _combos = new();
+    private string _search = "", _estado = "";
+    private int _tab;
+    private List<ComercialResumenSunat> _lotes = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await AccessLog.LogNavegacionAsync("COMERCIAL", "RegistroVentas");
+        await ResolverClaseOperacionDesdeOpcionAsync();
+        _combos = await Http.SafeGetAsync<ComercialRegistroVentaCombos>($"{ApiRoutes.Comercial.RegistroVentas}/loadcombos") ?? new();
+        _combosCargados = true;
+        await Load();
+        await LoadLotes();
+        _onCambio = async () => await InvokeAsync(async () => { await Load(); StateHasChanged(); });
+        Cambios.Suscribir("FINANZAS.COMPROBANTES_PAGO", _onCambio);
+        ShortcutSvc.NuevoRequested += OnAtajoNuevo;
+    }
+
+    private async void OnAtajoNuevo() => await InvokeAsync(() => Abrir(null, CrudModo.Create));
+    private async Task CambiarEstado(string? v) { _estado = v ?? ""; await Load(); }
+
+    private static string Estilo(Modelo x) => $"background:{(string.IsNullOrWhiteSpace(x.DES_BACKCOLOR) ? "#64748b" : x.DES_BACKCOLOR)};color:{(string.IsNullOrWhiteSpace(x.DES_FORECOLOR) ? "#fff" : x.DES_FORECOLOR)};";
+
+    private async Task Load()
+    {
+        try
+        {
+            var q = new List<string>();
+            if (!string.IsNullOrWhiteSpace(_search)) q.Add($"search={Uri.EscapeDataString(_search)}");
+            if (!string.IsNullOrWhiteSpace(_estado)) q.Add($"COD_ESTADO_ALIAS={Uri.EscapeDataString(_estado)}");
+            var ruta = q.Count == 0 ? ApiRoutes.Comercial.RegistroVentas : $"{ApiRoutes.Comercial.RegistroVentas}?{string.Join("&", q)}";
+            var r = await Http.GetFromJsonAsync<KONSolutions.Shared.Common.ApiResponse<List<Modelo>>>(ruta);
+            _items = r?.Data ?? new();
+        }
+        catch (Exception ex)
+        {
+            await ErrorLog.LogAsync(ex, nameof(ComercialRegistroVentas), nameof(Load));
+            await ErrorDialogHelper.MostrarAvisoAsync("No se pudo cargar la información. Ver detalle en el log de errores.", DialogService, nameof(ComercialRegistroVentas));
+            _items = new();
+        }
+    }
+
+    private async Task LoadLotes() => _lotes = await Http.SafeGetAsync<List<ComercialResumenSunat>>($"{ApiRoutes.Comercial.RegistroVentas}/resumenes") ?? new();
+    private static string NombreLote(string e) => e.Trim() switch { "PEN" => "Pendiente", "ENV" => "Enviado", "ACE" => "Aceptado", "REC" => "Rechazado", _ => e };
+    private static Color ColorLote(string e) => e.Trim() switch { "ACE" => Color.Success, "REC" => Color.Error, "ENV" => Color.Info, _ => Color.Default };
+
+    private async Task NuevoLote(string tipo)
+    {
+        var dlg = await DialogService.ShowAsync<ComercialResumenSunatCrearDialog>(tipo == "RC" ? "Resumen diario de boletas" : "Comunicación de baja",
+            new DialogParameters { ["Tipo"] = tipo }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        if ((await dlg.Result) is { Canceled: false }) await LoadLotes();
+    }
+
+    private async Task MostrarResultado(HttpResponseMessage resp, string metodo)
+    {
+        if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ComercialRegistroVentas), metodo); return; }
+        var r = await resp.Content.ReadFromJsonAsync<KONSolutions.Shared.Common.ApiResponse<ComercialSunatResultado>>();
+        var x = r?.Data; if (x is null) return;
+        var texto = $"{x.Resultado switch { "ACE" => "ACEPTADO por SUNAT", "REC" => "RECHAZADO por SUNAT", "ENV" => "Enviado", "PRO" => "SUNAT aún procesa el lote", _ => "No se pudo completar el envío (puedes reintentar)" }}{(string.IsNullOrWhiteSpace(x.Codigo) ? "" : $" · {x.Codigo}")}{(string.IsNullOrWhiteSpace(x.Descripcion) ? "" : $" · {x.Descripcion}")}";
+        Snackbar.Add(texto, x.Resultado is "ACE" or "ENV" ? Severity.Success : x.Resultado is "PRO" or "ERR" ? Severity.Warning : Severity.Error);
+    }
+
+    private async Task EnviarLote(ComercialResumenSunat l) { MostrarOcupado(); var resp = await Http.PutAsync($"{ApiRoutes.Comercial.RegistroVentas}/resumenes/{l.NUM_RESUMEN}/enviar", null); await MostrarResultado(resp, nameof(EnviarLote)); await LoadLotes(); }
+    private async Task ConsultarLote(ComercialResumenSunat l) { var resp = await Http.PutAsync($"{ApiRoutes.Comercial.RegistroVentas}/resumenes/{l.NUM_RESUMEN}/consultar", null); await MostrarResultado(resp, nameof(ConsultarLote)); await LoadLotes(); await Load(); }
+    private void MostrarOcupado() => Snackbar.Add("Enviando a SUNAT...", Severity.Info);
+
+    /// <summary>Descarga un archivo de la API (PDF, CDR, XML del lote) con el nombre indicado.</summary>
+    private async Task Descargar(string ruta, string nombre)
+    {
+        var resp = await Http.GetAsync($"{ApiRoutes.Comercial.RegistroVentas}/{ruta}");
+        if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ComercialRegistroVentas), nameof(Descargar)); return; }
+        await JS.InvokeVoidAsync("appConfig.download", nombre, Convert.ToBase64String(await resp.Content.ReadAsByteArrayAsync()));
+    }
+
+    // ── Botones (los del menú; los de flujo se reconocen por su DES_METODO) ──────────────────────
+    private RegistroVentaFlujo? _flujo;
+    private RegistroVentaFlujo Flujo => _flujo ??= new RegistroVentaFlujo(Http, Snackbar, ErrorLog, DialogService, JS, nameof(ComercialRegistroVentas));
+
+    /// <summary>Qué botones se ven en la fila: los de flujo, solo si el estado los admite; modificar y eliminar, solo mientras sea borrador.</summary>
+    private static bool BotonAplica(BotonTreeviewItem b, Modelo x)
+    {
+        if (RegistroVentaFlujo.EsDeFlujo(b.DES_METODO)) return RegistroVentaFlujo.Motivo(b.DES_METODO, x.COD_ESTADO_ALIAS) is null;
+        if (b.FLG_ACCION_DELETE == true || b.FLG_ACCION_PUT == true) return x.COD_ESTADO_ALIAS == "BOR";
+        return true;
+    }
+
+    private async Task OnAccionHeader(BotonTreeviewItem b)
+    {
+        if ((b.DES_METODO ?? "").Trim() == RegistroVentaFlujo.DesdePedido) { await DesdePedido(); return; }
+        if (b.FLG_ACCION_POST == true) await Abrir(null, CrudModo.Create);
+    }
+
+    private async Task OnAccionGrilla(Modelo item, BotonTreeviewItem b)
+    {
+        // los de flujo, antes que los CRUD: un botón de acción puede traer también GET marcado y caería en la rama de consulta
+        if (RegistroVentaFlujo.EsDeFlujo(b.DES_METODO))
+        {
+            var (cambio, abrir) = await Flujo.EjecutarAsync(b.DES_METODO, item, _combos);
+            if (cambio) { await Load(); if (abrir is { } n) await AbrirPorNumero(n); }
+            return;
+        }
+        if (b.FLG_ACCION_DELETE == true) { await Eliminar(item); return; }
+        if (b.FLG_ACCION_PUT == true) { await Abrir(item, CrudModo.Update); return; }
+        if (b.FLG_ACCION_GET == true) { await Abrir(item, CrudModo.Read); return; }
+        await ErrorDialogHelper.MostrarAvisoAsync($"El botón \"{b.DES_BOTON_OPCION ?? b.COD_BOTON_OPCION}\" (opción {b.COD_OPCION_APLICACION}, código {b.COD_BOTON_OPCION}) todavía no tiene una acción conectada en esta pantalla.",
+            DialogService, nameof(ComercialRegistroVentas), "Acción pendiente");
+    }
+
+    private async Task DesdePedido()
+    {
+        var dlg = await DialogService.ShowAsync<ComercialRegistroVentaDesdePedidoDialog>("Comprobante desde un pedido de venta",
+            new DialogParameters { ["Combos"] = _combos }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        var res = await dlg.Result;
+        if (res is { Canceled: false }) { await Load(); if (res.Data is decimal n && n > 0) await AbrirPorNumero(n); }
+    }
+
+    private async Task Eliminar(Modelo it)
+    {
+        if (await DialogService.ShowMessageBox("Eliminar borrador", $"¿Eliminar el borrador {it.NUM_REGISTRO:0}?", yesText: "Eliminar", cancelText: "Cancelar") is not true) return;
+        var resp = await Http.DeleteAsync($"{ApiRoutes.Comercial.RegistroVentas}/{it.NUM_REGISTRO:0}");
+        if (resp.IsSuccessStatusCode) { Snackbar.Add("Borrador eliminado.", Severity.Success); await Load(); }
+        else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ComercialRegistroVentas), nameof(Eliminar));
+    }
+
+    // ── Documento (segunda solapa) ───────────────────────────────────────────────────────────
+    private bool _enDocumento;
+    private Modelo? _docItem;
+    private CrudModo _docModo = CrudModo.Create;
+    private string _tituloLista => string.IsNullOrWhiteSpace(TituloOpcion) ? "Registro de Ventas" : TituloOpcion;
+    private string _tituloDocumento => !_enDocumento ? "Documento" : _docModo switch
+    {
+        CrudModo.Create => "Nuevo",
+        CrudModo.Read => $"Consultar N° {_docItem?.NUM_REGISTRO:0}",
+        _ => $"Editar N° {_docItem?.NUM_REGISTRO:0}"
+    };
+
+    /// <summary>Pasa a la solapa del documento; la lista queda deshabilitada mientras tanto.</summary>
+    private Task Abrir(Modelo? item, CrudModo modo)
+    {
+        if (_combos.TIPOS_OPERACION.Count == 0)
+            return ErrorDialogHelper.MostrarAvisoAsync("La clase de operación VNTAS no tiene tipos de operación: créalos en Estándar → Tipos de operación.", DialogService, nameof(ComercialRegistroVentas));
+        _docItem = item; _docModo = modo; _enDocumento = true; _tab = 1;
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Abre (para modificar) un comprobante recién creado: por «desde pedido» o por una nota.</summary>
+    private async Task AbrirPorNumero(decimal num)
+    {
+        await Load();
+        var it = _items.FirstOrDefault(x => x.NUM_REGISTRO == num);
+        if (it is null) return;
+        _enDocumento = false; _docItem = null; StateHasChanged();
+        await Abrir(it, CrudModo.Update);
+    }
+
+    private async Task CerrarDocumento(bool huboCambios)
+    {
+        _enDocumento = false; _docItem = null; _tab = 0;
+        if (huboCambios) await Load();
+    }
+
+    // La clase la fija el parámetro de la opción de menú: «COD_CLASE_OPERACION = 'VNTAS'» (como Registro de Compras con 'CMPRS'); la API es de ventas, así que solo se avisa si trae otra.
+    private static readonly System.Text.RegularExpressions.Regex _reClase = new(@"COD_CLASE_OPERACION\s*=\s*'([^']+)'", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    private string? _codClaseOperacion;
+    private bool _combosCargados;
+    private async Task ResolverClaseOperacionDesdeOpcionAsync()
+    {
+        if (string.IsNullOrWhiteSpace(CodAplicacion) || string.IsNullOrWhiteSpace(CodOpcionAplicacion)) return;
+        try
+        {
+            var r = await Http.GetFromJsonAsync<KONSolutions.Shared.Common.ApiResponse<KONSolutions.Shared.Models.Seguridad.AplicacionesOpcionesFormDto>>($"{ApiRoutes.Seguridad.AplicacionesOpciones}/{Uri.EscapeDataString(CodAplicacion)}/{Uri.EscapeDataString(CodOpcionAplicacion)}");
+            var p = r?.Data?.DES_PARAMETRO;
+            if (string.IsNullOrWhiteSpace(p)) return;
+            var m = _reClase.Match(p);
+            _codClaseOperacion = m.Success ? m.Groups[1].Value : p.Trim();
+        }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); /* sin parámetro accesible: la pantalla sigue siendo de ventas */ }
+    }
+
+    // ── tipo de operación y estado (filtros de la cabecera) ───────────────────────────────────
+    private string? _codTipoOperacion;
+    private List<ComboboxItem> _tiposOperacion => _combos.TIPOS_OPERACION.Select(t => new ComboboxItem { Id = t.COD_TIPO_OPERACION, Texto = t.DES_TIPO_OPERACION ?? t.COD_TIPO_OPERACION })
+        .Prepend(new ComboboxItem { Id = "", Texto = "Todos los tipos de operación" }).ToList();
+    private List<ComboboxItem> _estados => _combos.ESTADOS.Select(e => new ComboboxItem { Id = e.COD_ESTADO_ALIAS, Texto = e.DES_ESTADO ?? e.COD_ESTADO_ALIAS })
+        .Prepend(new ComboboxItem { Id = "", Texto = "Todos los estados" }).ToList();
+    private void OnCambioTipoOperacion(string? v) { _codTipoOperacion = string.IsNullOrWhiteSpace(v) ? null : v; StateHasChanged(); }
+
+    // ── estandar de grilla: ordenar, filtro tipo Excel y limpiar filtros (principal)
+    private readonly Dictionary<int, HashSet<string>?> _filtros = new();
+    private int? _ordenCol;
+    private bool _ordenAsc = true;
+    private static readonly (int, string, string)[] _cols = { (0, "Reg.", "80px"), (1, "Tipo", ""), (2, "Número", ""), (3, "Fecha", ""), (4, "Cliente", ""), (5, "Documento", ""), (6, "Total", ""), (7, "Estado", ""), (8, "Pago", ""), (9, "Conciliación", "") };
+    private static string Valor(Modelo x, int c) => c switch
+    {
+        0 => x.NUM_REGISTRO.ToString("0"),
+        1 => x.DES_TIPO_COMPROBANTE_PAGO ?? "",
+        2 => (string.IsNullOrEmpty(x.NUM_COMPROBANTE_PAGO) ? "(borrador)" : x.NUM_COMPROBANTE_PAGO) + (string.IsNullOrEmpty(x.NUM_COMPROBANTE_ORIGEN) ? "" : " → " + x.NUM_COMPROBANTE_ORIGEN),
+        3 => x.FEC_COMPROBANTE_PAGO?.ToString("dd/MM/yyyy") ?? "",
+        4 => x.DES_ENTIDAD ?? "",
+        5 => x.NUM_DOCUMENTO_IDENTIDAD ?? "",
+        6 => ((x.VAL_TOTAL ?? 0).ToString("N2", CultureInfo.InvariantCulture)) + " " + x.COD_MONEDA,
+        7 => x.DES_ESTADO ?? "",
+        8 => x.DES_ESTADO_PAGO ?? "",
+        9 => x.DES_ESTADO_CONCILIACION ?? "",
+        _ => ""
+    };
+    private static object Clave(Modelo x, int c) => c switch
+    {
+        0 => (object)(x.NUM_REGISTRO),
+        3 => (object)(x.FEC_COMPROBANTE_PAGO ?? DateTime.MinValue),
+        6 => (object)(x.VAL_TOTAL ?? 0),
+        _ => Valor(x, c)
+    };
+    private void ToggleOrden(int c) { if (_ordenCol == c) _ordenAsc = !_ordenAsc; else { _ordenCol = c; _ordenAsc = true; } StateHasChanged(); }
+    private List<Modelo> Visibles
+    {
+        get
+        {
+            var l = Aplicar(-1);
+            if (_ordenCol is not int c) return l;
+            return (_ordenAsc ? l.OrderBy(x => Clave(x, c)) : l.OrderByDescending(x => Clave(x, c))).ToList();
+        }
+    }
+    private List<Modelo> Base(int c) => Aplicar(c);
+    private List<Modelo> Aplicar(int excepto)
+    {
+        IEnumerable<Modelo> q = _items.Where(x => string.IsNullOrWhiteSpace(_codTipoOperacion) || x.COD_TIPO_OPERACION == _codTipoOperacion);
+        foreach (var (c, v) in _filtros) if (c != excepto && v is not null) q = q.Where(x => v.Contains(Valor(x, c)));
+        return q.ToList();
+    }
+    private void Filtro(int c, HashSet<string>? v) { _filtros[c] = v; StateHasChanged(); }
+    private void LimpiarFiltros() { foreach (var k in _filtros.Keys.ToList()) _filtros[k] = null; StateHasChanged(); }
+    private bool HayFiltros => _filtros.Any(f => f.Value is not null);
+
+    // ── estandar de grilla: ordenar, filtro tipo Excel y limpiar filtros (Lote)
+    private readonly Dictionary<int, HashSet<string>?> _filtrosLote = new();
+    private int? _ordenColLote;
+    private bool _ordenAscLote = true;
+    private static readonly (int, string, string)[] _colsLote = { (0, "Lote", ""), (1, "Tipo", ""), (2, "Fecha emisión", ""), (3, "Comprobantes", ""), (4, "Estado", ""), (5, "Ticket", ""), (6, "Respuesta de SUNAT", "") };
+    private static string ValorLote(ComercialResumenSunat x, int c) => c switch
+    {
+        0 => x.DES_IDENTIFICADOR ?? "",
+        1 => x.COD_TIPO.Trim() == "RC" ? "Resumen diario" : "Baja",
+        2 => x.FEC_REFERENCIA.ToString("dd/MM/yyyy"),
+        3 => x.NUM_COMPROBANTES.ToString(),
+        4 => NombreLote(x.COD_ESTADO),
+        5 => x.NUM_TICKET ?? "",
+        6 => ((x.COD_RESPUESTA ?? "") + " " + (x.DES_RESPUESTA ?? "")).Trim(),
+        _ => ""
+    };
+    private static object ClaveLote(ComercialResumenSunat x, int c) => c switch
+    {
+        2 => (object)(x.FEC_REFERENCIA),
+        3 => (object)(x.NUM_COMPROBANTES),
+        _ => ValorLote(x, c)
+    };
+    private void ToggleOrdenLote(int c) { if (_ordenColLote == c) _ordenAscLote = !_ordenAscLote; else { _ordenColLote = c; _ordenAscLote = true; } StateHasChanged(); }
+    private List<ComercialResumenSunat> VisiblesLote
+    {
+        get
+        {
+            var l = AplicarLote(-1);
+            if (_ordenColLote is not int c) return l;
+            return (_ordenAscLote ? l.OrderBy(x => ClaveLote(x, c)) : l.OrderByDescending(x => ClaveLote(x, c))).ToList();
+        }
+    }
+    private List<ComercialResumenSunat> BaseLote(int c) => AplicarLote(c);
+    private List<ComercialResumenSunat> AplicarLote(int excepto)
+    {
+        IEnumerable<ComercialResumenSunat> q = _lotes;
+        foreach (var (c, v) in _filtrosLote) if (c != excepto && v is not null) q = q.Where(x => v.Contains(ValorLote(x, c)));
+        return q.ToList();
+    }
+    private void FiltroLote(int c, HashSet<string>? v) { _filtrosLote[c] = v; StateHasChanged(); }
+    private void LimpiarFiltrosLote() { foreach (var k in _filtrosLote.Keys.ToList()) _filtrosLote[k] = null; StateHasChanged(); }
+    private bool HayFiltrosLote => _filtrosLote.Any(f => f.Value is not null);
+    private void LimpiarTodosFiltros() { LimpiarFiltros(); LimpiarFiltrosLote(); }
+
+    public void Dispose()
+    {
+        Cambios.Desuscribir("FINANZAS.COMPROBANTES_PAGO", _onCambio ?? (() => Task.CompletedTask));
+        ShortcutSvc.NuevoRequested -= OnAtajoNuevo;
+    }
+
+}

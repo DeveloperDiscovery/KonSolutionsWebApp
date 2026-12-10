@@ -18,7 +18,7 @@ public static class ProyectoApi
             var r = await resp.Content.ReadFromJsonAsync<ApiResponse<JsonElement>>();
             msg = r?.Message;
         }
-        catch { /* el cuerpo no era una respuesta de la API */ }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); /* el cuerpo no era una respuesta de la API */ }
         if (!resp.IsSuccessStatusCode && string.IsNullOrWhiteSpace(msg)) msg = $"La operación no se pudo completar (HTTP {(int)resp.StatusCode}).";
         return (resp.IsSuccessStatusCode, msg);
     }

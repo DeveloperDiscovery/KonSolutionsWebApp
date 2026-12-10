@@ -16,9 +16,11 @@
     saca una columna la clave cambia sola y no quedan anchos viejos aplicados a
     columnas que ya no son las mismas.
 
-    Se guarda en localStorage y no en el servidor porque es una preferencia de
-    cómo se ve la pantalla en ESTA máquina — el mismo usuario en un monitor
-    distinto normalmente quiere otros anchos.
+    Dónde se guarda: la fuente de verdad es la BD (ESTANDAR.USUARIOS_GRILLAS_LAYOUT, por
+    usuario). localStorage queda como caché de lectura inmediata: al iniciar sesión Blazor
+    llama konGridLayout.cargar() con lo guardado en la BD, y cada cambio se envía a la BD
+    (con una espera corta para agrupar arrastres) mediante konGridLayout.notificar().
+    Lo que un usuario ya tenía solo en este navegador se sube a la BD la primera vez.
 */
 (function () {
     'use strict';
@@ -96,9 +98,34 @@
         catch { return {}; }
     }
 
+    // ── Puente con la BD ─────────────────────────────────────────────────────
+    // Blazor registra su referencia con konGridLayout.iniciar(ref); sin ella (login, pruebas)
+    // todo sigue funcionando solo con localStorage.
+    let puente = null;
+    const pendientes = new Map();   // clave -> valor (string) o null si se borró
+    let temporizador = null;
+
+    function notificar(clave, valor) {
+        if (!puente) return;
+        pendientes.set(clave, valor);
+        clearTimeout(temporizador);
+        temporizador = setTimeout(vaciar, 600);
+    }
+
+    function vaciar() {
+        if (!puente) return;
+        const lote = [...pendientes.entries()];
+        pendientes.clear();
+        lote.forEach(([clave, valor]) => {
+            try { puente.invokeMethodAsync('GuardarAsync', clave, valor); } catch { /* se reintenta al próximo cambio */ }
+        });
+    }
+
     function guardar(clave, anchos) {
-        try { localStorage.setItem(clave, JSON.stringify(anchos)); }
-        catch { /* modo privado o cuota llena: se pierde la preferencia, no la pantalla */ }
+        const texto = JSON.stringify(anchos);
+        try { localStorage.setItem(clave, texto); }
+        catch { /* modo privado o cuota llena: la caché local se pierde, la BD no */ }
+        notificar(clave, texto);
     }
 
     // ── Columnas congeladas (position:sticky por CSS) ────────────────────────
@@ -352,6 +379,7 @@
                 ocultarGlobo();
                 if (!movio) return;   // clic sin arrastre: no hay preferencia que guardar
                 try { localStorage.setItem(clave, String(alto)); } catch { }
+                notificar(clave, String(alto));
             }
             document.addEventListener('mousemove', mover);
             document.addEventListener('mouseup', soltar);
@@ -362,6 +390,7 @@
         // cambio se vea ya y no en el próximo movimiento del DOM.
         tirador.addEventListener('dblclick', () => {
             try { localStorage.removeItem(clave); } catch { }
+            notificar(clave, null);
             aplicarAlto('');
             if (window.gridAutoAlto) window.gridAutoAlto.pedirRecalculo();
         });
@@ -404,7 +433,32 @@
             Object.keys(localStorage)
                 .filter(k => k.startsWith(PREFIJO))
                 .forEach(k => localStorage.removeItem(k));
+            if (puente) {
+                try { puente.invokeMethodAsync('RestablecerTodoAsync').then(() => location.reload()); return; } catch { }
+            }
             location.reload();
+        }
+    };
+
+    window.konGridLayout = {
+        iniciar(ref) { puente = ref; },
+        // Llega lo guardado en la BD: se vuelca a la caché local y lo que solo existía acá se sube.
+        cargar(guardado) {
+            const bd = guardado || {};
+            try {
+                Object.keys(bd).forEach(k => localStorage.setItem(k, bd[k]));
+                Object.keys(localStorage)
+                    .filter(k => k.startsWith(PREFIJO) && !(k in bd))
+                    .forEach(k => notificar(k, localStorage.getItem(k)));
+            } catch { /* sin localStorage: se trabaja con lo que haya en memoria */ }
+            repasar(document);
+        },
+        // Se llama al cerrar sesión para que el siguiente usuario del navegador no herede la caché.
+        olvidar() {
+            clearTimeout(temporizador);
+            pendientes.clear();
+            puente = null;
+            try { Object.keys(localStorage).filter(k => k.startsWith(PREFIJO)).forEach(k => localStorage.removeItem(k)); } catch { }
         }
     };
 })();

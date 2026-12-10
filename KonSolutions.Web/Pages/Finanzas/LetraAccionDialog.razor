@@ -1,0 +1,150 @@
+@using System.Globalization
+@using KONSolutions.Shared.Models.Finanzas
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+@* Una accion de la letra (la elige el boton de flujo del documento: aceptar, cobranza, descuento, cobro o pago, endoso, garantia, devolucion, protesto, renovacion, anulacion):
+   solo se pide lo que esa accion necesita. En las que mueven plata se elige el tipo de operacion de Caja y Bancos. *@
+<MudDialog>
+    <DialogContent>
+        @if (_ficha is null)
+        {
+            <MudProgressLinear Indeterminate="true" />
+        }
+        else
+        {
+            var c = _ficha.Cabecera;
+            <div class="d-flex flex-wrap gap-3 align-center mb-3" data-seccion="cabecera">
+                <LetraEstadoEtiqueta Codigo="@c.COD_ESTADO_ALIAS" Texto="@c.DES_ESTADO" ColorFondo="@c.DES_BACKCOLOR" ColorTexto="@c.DES_FORECOLOR" data-campo="estado" />
+                <MudText Class="mono" data-campo="saldo">@c.DES_ENTIDAD · vence @c.FEC_VENCIMIENTO.ToString("dd/MM/yyyy") · saldo @c.VAL_SALDO.ToString("N2", CultureInfo.InvariantCulture) @c.COD_MONEDA</MudText>
+            </div>
+            {
+                <MudDatePicker Variant="Variant.Outlined" Label="Fecha" @bind-Date="_m.FEC_MOVIMIENTO" Editable="true" Required="true" Class="mb-3" data-campo="fecha" />
+                @if (_pide.Cuenta)
+                {
+                    <AriaCombo TItem="ComboboxItem" Items="_cuentas" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_cuentaId" ValueChanged="ElegirCuenta" Label="Cuenta bancaria de la empresa" Obligatorio="true" Class="mb-3" />
+                }
+                @if (_pide.Voucher)
+                {
+                    <AriaCombo TItem="ComboboxItem" Items="_tiposBanco" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_m.COD_TIPO_OPERACION_BANCO" ValueChanged="@(v => _m.COD_TIPO_OPERACION_BANCO = v)" Label="Tipo de operación de Caja y Bancos" Obligatorio="true" Class="mb-3" />
+                    <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_m.NUM_OPERACION_BANCARIA" Min="0" Format="0" Label="N° de operación bancaria (voucher)" Required="true" HideSpinButtons="true" Class="mb-3" Culture="@CultureInfo.InvariantCulture" data-campo="voucher" />
+                }
+                @if (_pide.Importe)
+                {
+                    <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_m.VAL_IMPORTE" Min="0" Format="0.00" Label="@(Clase == LetrasCambioReglas.PorPagar ? "Importe que sale" : "Importe que entra")" Required="true" HideSpinButtons="true" Class="mb-3" Culture="@CultureInfo.InvariantCulture" data-campo="importe" />
+                }
+                @if (_pide.Intereses)
+                {
+                    <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_m.VAL_INTERESES" Min="0" Format="0.00" Label="Intereses" HideSpinButtons="true" Class="mb-3" Culture="@CultureInfo.InvariantCulture" data-campo="intereses" />
+                }
+                @if (_pide.Comision)
+                {
+                    <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_m.VAL_COMISION" Min="0" Format="0.00" Label="@(_accion == "PRT" || _accion == "REN" ? "Gastos" : "Comisión")" HideSpinButtons="true" Class="mb-3" Culture="@CultureInfo.InvariantCulture" data-campo="comision" />
+                }
+                @if (_pide.Itf)
+                {
+                    <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_m.VAL_ITF" Min="0" Format="0.00" Label="ITF" HideSpinButtons="true" Class="mb-3" Culture="@CultureInfo.InvariantCulture" data-campo="itf" />
+                }
+                @if (_accion == "DSC")
+                {
+                    <MudText Class="mono mb-3" data-campo="neto">Neto que abona el banco: @LetrasCambioReglas.Neto(c.VAL_SALDO, _m.VAL_INTERESES, _m.VAL_COMISION, _m.VAL_ITF).ToString("N2", CultureInfo.InvariantCulture)</MudText>
+                }
+                @if (_accion == "DEV")
+                {
+                    <MudText Class="mono mb-3" data-campo="devolucion">Sale del banco: @((c.VAL_SALDO + (_m.VAL_COMISION ?? 0)).ToString("N2", CultureInfo.InvariantCulture))</MudText>
+                }
+                @if (_accion == "PAG" && !_pide.Importe)
+                {
+                    <MudText Class="mb-3" Style="opacity:.7;" data-campo="sin-caja">La letra la paga el aceptante a @(c.COD_ESTADO_ALIAS == "DSC" ? "su banco" : "quien la recibió por endoso"): se cierra por el saldo y no entra plata a tus cuentas.</MudText>
+                }
+                @if (_pide.Endosatario)
+                {
+                    <AriaCombo @key="_claveEndoso" TItem="ComboboxItem" Items="_endosoItems" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@(_m.COD_ENTIDAD_ENDOSATARIO is null or 0 ? null : _m.COD_ENTIDAD_ENDOSATARIO?.ToString("0"))"
+                               ValueChanged="@(v => _m.COD_ENTIDAD_ENDOSATARIO = decimal.TryParse(v, out var n) ? n : null)" SearchFunc="BuscarEndosatario" MinCharacters="2" Label="Endosar a (nombre o documento)" Obligatorio="true" Class="mb-3" />
+                }
+                @if (_pide.Renovacion)
+                {
+                    <MudTextField T="string" Variant="Variant.Outlined" @bind-Value="_m.NUM_LETRA_CAMBIO_NUEVA" Label="N° de la letra nueva" MaxLength="30" Required="true" Class="mb-3" data-campo="numero-nueva" />
+                    <MudDatePicker Variant="Variant.Outlined" Label="Nuevo vencimiento" @bind-Date="_m.FEC_VENCIMIENTO_NUEVO" Editable="true" Required="true" Class="mb-3" data-campo="vencimiento-nuevo" />
+                    <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_m.PRC_INTERES_NUEVO" Min="0" Format="0.00##" Label="Interés % de la letra nueva (opcional)" HideSpinButtons="true" Class="mb-3" Culture="@CultureInfo.InvariantCulture" data-campo="interes-nuevo" />
+                    <MudText Class="mono mb-3" data-campo="nominal-nuevo">Valor nominal de la letra nueva: @((c.VAL_SALDO + (_m.VAL_INTERESES ?? 0) + (_m.VAL_COMISION ?? 0)).ToString("N2", CultureInfo.InvariantCulture))</MudText>
+                }
+                <MudTextField T="string" Variant="Variant.Outlined" @bind-Value="_m.DES_OBSERVACION" Label="@(_pide.Justificacion ? "Justificación" : "Observación")" Required="@_pide.Justificacion" MaxLength="1000" Lines="2" Class="mb-3" data-campo="observacion" />
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Cancel())" data-campo="cancelar">Cancelar</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@_saving" OnClick="Registrar" data-campo="registrar">Registrar</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public string Clase { get; set; } = LetrasCambioReglas.PorCobrar;
+    [Parameter] public decimal NumLetra { get; set; }
+    [Parameter] public LetraCombos Combos { get; set; } = new();
+
+    [Parameter] public string Accion { get; set; } = "";
+
+    private LetraFicha? _ficha;
+    private readonly LetraMovimientoDto _m = new() { FEC_MOVIMIENTO = DateTime.Today };
+    private string? _cuentaId;
+    private List<ComboboxItem> _endosoItems = new();
+    private int _claveEndoso = 0;   // clave del combo de endoso: se sube para reconstruirlo
+    private bool _saving;
+
+    private string Estado => _ficha?.Cabecera.COD_ESTADO_ALIAS ?? "";
+    private string _accion => (Accion ?? "").Trim().ToUpperInvariant();
+    private LetraPide _pide => LetrasCambioReglas.Pide(_accion, Estado);
+    private List<ComboboxItem> _tiposBanco => LetrasCambioReglas.TiposBanco(_accion, Clase, Combos).Select(t => new ComboboxItem { Id = t.COD_TIPO_OPERACION, Texto = t.DES_TIPO_OPERACION ?? t.COD_TIPO_OPERACION }).ToList();
+    private List<ComboboxItem> _cuentas => Combos.CUENTAS.Where(c => c.COD_MONEDA == _ficha?.Cabecera.COD_MONEDA).Select(c => new ComboboxItem { Id = $"{c.COD_BANCO}|{c.NUM_CUENTA_BANCARIA}", Texto = $"{c.DES_BANCO ?? c.COD_BANCO} · {c.NUM_CUENTA_BANCARIA} · {c.COD_MONEDA}" }).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        _m.COD_ACCION = _accion;
+        _ficha = await Http.SafeGetAsync<LetraFicha>($"{ApiRoutes.Finanzas.LetrasCambio}/{Clase}/{NumLetra:0}") ?? new LetraFicha();
+        if (_pide.Importe && _m.VAL_IMPORTE is null) _m.VAL_IMPORTE = _ficha.Cabecera.VAL_SALDO;
+        // el tipo de caja y bancos: el sincronizado del tipo de operacion de la letra si sirve para el sentido; si hay uno solo, ese
+        if (_pide.Voucher)
+        {
+            var ofrecidos = _tiposBanco;
+            var propio = Combos.TIPOS.FirstOrDefault(t => t.COD_TIPO_OPERACION == _ficha.Cabecera.COD_TIPO_OPERACION)?.COD_TIPO_OPERACION_BANCO;
+            _m.COD_TIPO_OPERACION_BANCO = _accion == "PAG" && ofrecidos.Any(t => t.Id == propio) ? propio : ofrecidos.Count == 1 ? ofrecidos[0].Id : null;
+        }
+        // una cuenta unica de la moneda de la letra queda elegida
+        if (_cuentas.Count == 1) ElegirCuenta(_cuentas[0].Id);
+    }
+
+    private void ElegirCuenta(string? v)
+    {
+        _cuentaId = v; var p = (v ?? "").Split('|');
+        _m.COD_BANCO = p.Length > 0 && v is not null ? p[0] : null; _m.NUM_CUENTA_BANCARIA = p.Length > 1 ? p[1] : null;
+    }
+
+    private async Task<IEnumerable<ComboboxItem>> BuscarEndosatario(string? texto, CancellationToken ct)
+    {
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<CajaBancoBusqueda>>>($"{ApiRoutes.Finanzas.LetrasCambio}/buscar-entidades?search={Uri.EscapeDataString(texto ?? "")}", ct);
+            _endosoItems = (r?.Data ?? new()).Select(x => new ComboboxItem { Id = x.Id ?? "", Texto = x.Texto ?? "" }).ToList();
+            return _endosoItems;
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(LetraAccionDialog), nameof(BuscarEndosatario)); return Enumerable.Empty<ComboboxItem>(); }
+    }
+
+    private async Task Registrar()
+    {
+        var c = _ficha!.Cabecera;
+        var falta = LetrasCambioReglas.Falta(_accion, Estado, c.VAL_SALDO, c.FEC_VENCIMIENTO, _m);
+        if (falta is not null) { await ErrorDialogHelper.MostrarAvisoAsync(falta, DialogService, nameof(LetraAccionDialog)); return; }
+        _saving = true;
+        _m.COD_ACCION = _accion;
+        var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Finanzas.LetrasCambio}/{Clase}/{NumLetra:0}/movimiento", _m);
+        _saving = false;
+        if (resp.IsSuccessStatusCode) { Snackbar.Add($"{LetrasCambioReglas.TextoAccion(_accion)} registrada.", Severity.Success); MudDialog.Close(DialogResult.Ok(true)); }
+        else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(LetraAccionDialog), nameof(Registrar));
+    }
+}

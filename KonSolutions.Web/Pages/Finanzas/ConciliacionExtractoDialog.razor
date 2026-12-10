@@ -1,0 +1,228 @@
+@using System.Globalization
+@using KONSolutions.Shared.Models.Finanzas
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+@* Mesa de conciliacion: a la izquierda las lineas del banco, a la derecha las operaciones de libros que se pueden cruzar. Se eligen unas y otras y se concilian cuando suman lo mismo. *@
+<MudDialog>
+    <DialogContent>
+        @if (_doc is null)
+        {
+            <MudProgressLinear Indeterminate="true" />
+        }
+        else
+        {
+            var c = _doc.Cabecera;
+            <div class="d-flex flex-wrap gap-4 align-center mb-3" data-seccion="cabecera">
+                <MudText Typo="Typo.subtitle1">Extracto @c.NUM_EXTRACTO.ToString("0") · @(c.DES_BANCO ?? c.COD_BANCO) · @c.NUM_CUENTA_BANCARIA · @c.COD_MONEDA</MudText>
+                <MudText Class="mono" Style="opacity:.7;">@c.FEC_DESDE?.ToString("dd/MM/yyyy") al @c.FEC_HASTA?.ToString("dd/MM/yyyy") · saldo @c.VAL_SALDO_INICIAL?.ToString("N2", CultureInfo.InvariantCulture) → @c.VAL_SALDO_FINAL?.ToString("N2", CultureInfo.InvariantCulture)</MudText>
+                <div class="d-flex gap-2" data-seccion="contadores">
+                    <MudChip T="string" Size="Size.Small" Color="Color.Warning" data-contador="PEN">Pendientes @Cuenta("PEN")</MudChip>
+                    <MudChip T="string" Size="Size.Small" Color="Color.Info" data-contador="SUG">Sugeridas @Cuenta("SUG")</MudChip>
+                    <MudChip T="string" Size="Size.Small" Color="Color.Success" data-contador="CON">Conciliadas @Cuenta("CON")</MudChip>
+                    <MudChip T="string" Size="Size.Small" data-contador="IGN">Ignoradas @Cuenta("IGN")</MudChip>
+                </div>
+            </div>
+            @if (!SoloLectura && c.COD_ESTADO == "REG")
+            {
+                <div class="d-flex flex-wrap gap-3 align-center mb-3" data-seccion="herramientas">
+                    <MudNumericField T="int" Variant="Variant.Outlined" Dense="true" @bind-Value="_dias" Min="0" Max="60" Label="Días de tolerancia" HideSpinButtons="false" Style="max-width:150px;" data-campo="dias" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_trabajando || Cuenta("PEN") + Cuenta("SUG") == 0)" OnClick="Automatica" data-campo="automatica">Conciliar automáticamente</MudButton>
+                    <AriaCombo TItem="ComboboxItem" Items="_filtros" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_filtro" ValueChanged="@(v => _filtro = v ?? "")" Label="Ver líneas" Class="mb-0" Style="min-width:200px;" />
+                </div>
+            }
+            <div class="d-flex gap-3" style="align-items:flex-start;flex-wrap:wrap;">
+                <div style="flex:1 1 520px;min-width:0;" data-panel="banco">
+                    <MudText Typo="Typo.subtitle2" Class="mb-1">Movimientos del banco</MudText>
+                    <div style="max-height:360px;overflow:auto;border:1px solid var(--line);">
+                        <table class="mtd" style="width:100%;font-size:.85rem;">
+                            <thead><tr><th></th><th>N°</th><th>Fecha</th><th>Glosa</th><th>N° op.</th><th style="text-align:right;">Cargo</th><th style="text-align:right;">Abono</th><th>Estado</th><th></th></tr></thead>
+                            <tbody>
+                                @foreach (var l in LineasVisibles)
+                                {
+                                    var sel = _lineasSel.Contains(l.NUM_LINEA);
+                                    <tr data-linea="@l.NUM_LINEA" data-estado="@l.COD_ESTADO_LINEA" style="@(sel ? "background:rgba(25,118,210,.12);" : "")">
+                                        <td>@if (Elegible(l)) { <MudCheckBox T="bool" Value="@sel" ValueChanged="@(v => AlternarLinea(l, v))" Dense="true" data-campo="@($"linea-{l.NUM_LINEA}")" /> }</td>
+                                        <td>@l.NUM_LINEA</td><td>@l.FEC_MOVIMIENTO.ToString("dd/MM/yyyy")</td><td title="@l.DES_MOTIVO_IGNORADA">@l.DES_GLOSA</td><td>@l.NUM_OPERACION_BANCARIA</td>
+                                        <td style="text-align:right;">@(l.VAL_CARGO > 0 ? l.VAL_CARGO.ToString("N2", CultureInfo.InvariantCulture) : "")</td>
+                                        <td style="text-align:right;">@(l.VAL_ABONO > 0 ? l.VAL_ABONO.ToString("N2", CultureInfo.InvariantCulture) : "")</td>
+                                        <td><MudChip T="string" Size="Size.Small" Color="@ConciliacionBancariaReglas.ColorLinea(l.COD_ESTADO_LINEA)">@ConciliacionBancariaReglas.TextoLinea(l.COD_ESTADO_LINEA)</MudChip>
+                                            @if (l.COD_ESTADO_LINEA == "CON") { <span class="mono" style="font-size:.78rem;opacity:.75;" data-celda="cruce"> op. @l.DES_OPERACIONES · @ConciliacionBancariaReglas.TextoMatch(l.COD_TIPO_MATCH)</span> }</td>
+                                        <td>@if (l.COD_ESTADO_LINEA == "CON" && !SoloLectura && l.NUM_CONCILIACION is not null && l.NUM_GRUPO is not null) { <MudIconButton Icon="@Icons.Material.Filled.LinkOff" Size="Size.Small" Title="Desconciliar" OnClick="@(() => Desconciliar(l))" data-campo="@($"desconciliar-{l.NUM_LINEA}")" /> }</td>
+                                    </tr>
+                                }
+                                @if (LineasVisibles.Count == 0) { <tr><td colspan="9" style="opacity:.6;padding:12px;" data-aviso="sin-lineas">No hay líneas para mostrar con este filtro.</td></tr> }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                <div style="flex:1 1 480px;min-width:0;" data-panel="libros">
+                    <MudText Typo="Typo.subtitle2" Class="mb-1">Operaciones de libros sin conciliar @(_lineasSel.Count == 1 ? "(de signo y fecha cercanos a la línea elegida)" : "")</MudText>
+                    <div style="max-height:360px;overflow:auto;border:1px solid var(--line);">
+                        <table class="mtd" style="width:100%;font-size:.85rem;">
+                            <thead><tr><th></th><th>N°</th><th>Fecha</th><th>Tipo</th><th>N° op.</th><th>Entidad</th><th style="text-align:right;">Importe</th></tr></thead>
+                            <tbody>
+                                @foreach (var o in _candidatos)
+                                {
+                                    var sel = _opsSel.Contains(o.NUM_OPERACION);
+                                    <tr data-operacion="@o.NUM_OPERACION.ToString("0")" data-coincide="@(o.FLG_COINCIDE_MONTO ? "si" : "no")" style="@(sel ? "background:rgba(25,118,210,.12);" : "")">
+                                        <td>@if (!SoloLectura) { <MudCheckBox T="bool" Value="@sel" ValueChanged="@(v => AlternarOperacion(o, v))" Dense="true" data-campo="@($"operacion-{o.NUM_OPERACION:0}")" /> }</td>
+                                        <td>@o.NUM_OPERACION.ToString("0")</td><td>@o.FEC_OPERACION.ToString("dd/MM/yyyy")</td><td>@o.DES_TIPO_OPERACION</td><td>@o.NUM_OPERACION_BANCARIA?.ToString("0")</td><td>@o.DES_ENTIDAD</td>
+                                        <td style="text-align:right;@(o.FLG_COINCIDE_MONTO ? "font-weight:600;" : "")">@(o.VAL_FIRMADO >= 0 ? "+" : "-")@Math.Abs(o.VAL_FIRMADO).ToString("N2", CultureInfo.InvariantCulture)</td>
+                                    </tr>
+                                }
+                                @if (_candidatos.Count == 0) { <tr><td colspan="7" style="opacity:.6;padding:12px;" data-aviso="sin-operaciones">No hay operaciones de libros por conciliar en esta cuenta.</td></tr> }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            @if (!SoloLectura && c.COD_ESTADO == "REG")
+            {
+                var ls = LineasElegidas; var os = OperacionesElegidas;
+                <div class="d-flex flex-wrap gap-3 align-center mt-3" data-seccion="acciones">
+                    <MudText Class="mono" data-campo="totales">Banco @ls.Sum(x => x.VAL_FIRMADO).ToString("N2", CultureInfo.InvariantCulture) · Libros @os.Sum(x => x.VAL_FIRMADO).ToString("N2", CultureInfo.InvariantCulture) · Diferencia @ConciliacionBancariaReglas.Diferencia(ls, os).ToString("N2", CultureInfo.InvariantCulture)</MudText>
+                    <MudButton Variant="Variant.Filled" Color="Color.Success" Disabled="@(_trabajando || !ConciliacionBancariaReglas.PuedeConciliar(ls, os))" OnClick="ConciliarSeleccion" data-campo="conciliar">Conciliar selección</MudButton>
+                    <MudButton Variant="Variant.Outlined" Disabled="@(_trabajando || ls.Count != 1 || !ConciliacionBancariaReglas.Seleccionable(ls[0].COD_ESTADO_LINEA))" OnClick="Ajuste" data-campo="ajuste">Registrar ajuste…</MudButton>
+                    <MudButton Variant="Variant.Outlined" Disabled="@(_trabajando || ls.Count == 0 || !ls.All(x => ConciliacionBancariaReglas.Seleccionable(x.COD_ESTADO_LINEA)))" OnClick="Ignorar" data-campo="ignorar">Ignorar…</MudButton>
+                    <MudButton Variant="Variant.Outlined" Disabled="@(_trabajando || ls.Count == 0 || !ls.All(x => x.COD_ESTADO_LINEA == "IGN"))" OnClick="Restaurar" data-campo="restaurar">Volver a pendiente</MudButton>
+                </div>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Close(DialogResult.Ok(true)))" data-campo="cerrar">Cerrar</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public decimal NumExtracto { get; set; }
+    [Parameter] public bool SoloLectura { get; set; }
+    [Parameter] public List<ConciliacionTipoAjuste> TiposAjuste { get; set; } = new();
+
+    private ExtractoDocumento? _doc;
+    private List<ConciliacionCandidato> _candidatos = new();
+    private readonly HashSet<int> _lineasSel = new();
+    private readonly HashSet<decimal> _opsSel = new();
+    private string _filtro = "pendientes";
+    private int _dias = 3;
+    private bool _trabajando;
+
+    private static readonly List<ComboboxItem> _filtros = new()
+    {
+        new() { Id = "pendientes", Texto = "Por resolver (pendientes y sugeridas)" }, new() { Id = "todas", Texto = "Todas" }, new() { Id = "CON", Texto = "Conciliadas" }, new() { Id = "IGN", Texto = "Ignoradas" }
+    };
+
+    private int Cuenta(string estado) => _doc?.Lineas.Count(l => l.COD_ESTADO_LINEA == estado) ?? 0;
+    private bool Elegible(ExtractoLinea l) => !SoloLectura && _doc?.Cabecera.COD_ESTADO == "REG" && (ConciliacionBancariaReglas.Seleccionable(l.COD_ESTADO_LINEA) || l.COD_ESTADO_LINEA == "IGN");
+    private List<ExtractoLinea> LineasVisibles => _doc is null ? new() : _filtro switch
+    {
+        "todas" => _doc.Lineas,
+        "CON" or "IGN" => _doc.Lineas.Where(l => l.COD_ESTADO_LINEA == _filtro).ToList(),
+        _ => _doc.Lineas.Where(l => ConciliacionBancariaReglas.Seleccionable(l.COD_ESTADO_LINEA)).ToList()
+    };
+    private List<ExtractoLinea> LineasElegidas => _doc?.Lineas.Where(l => _lineasSel.Contains(l.NUM_LINEA)).ToList() ?? new();
+    private List<ConciliacionCandidato> OperacionesElegidas => _candidatos.Where(o => _opsSel.Contains(o.NUM_OPERACION)).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (SoloLectura) _filtro = "todas";
+        await Recargar();
+    }
+
+    private async Task Recargar()
+    {
+        var r = await Http.SafeGetAsync<ExtractoDocumento>($"{ApiRoutes.Finanzas.ConciliacionBancaria}/extractos/{NumExtracto:0}");
+        _doc = r ?? new ExtractoDocumento();
+        _lineasSel.RemoveWhere(n => !_doc.Lineas.Any(l => l.NUM_LINEA == n && Elegible(l)));
+        await CargarCandidatos();
+    }
+
+    private async Task CargarCandidatos()
+    {
+        var q = $"{ApiRoutes.Finanzas.ConciliacionBancaria}/extractos/{NumExtracto:0}/candidatos?NUM_DIAS_TOLERANCIA={_dias}" + (_lineasSel.Count == 1 ? $"&NUM_LINEA={_lineasSel.First()}" : "");
+        var r = await Http.SafeGetAsync<List<ConciliacionCandidato>>(q);
+        _candidatos = r ?? new();
+        _opsSel.RemoveWhere(n => !_candidatos.Any(o => o.NUM_OPERACION == n));
+    }
+
+    private async Task AlternarLinea(ExtractoLinea l, bool v)
+    {
+        if (v) _lineasSel.Add(l.NUM_LINEA); else _lineasSel.Remove(l.NUM_LINEA);
+        await CargarCandidatos();
+    }
+
+    private void AlternarOperacion(ConciliacionCandidato o, bool v) { if (v) _opsSel.Add(o.NUM_OPERACION); else _opsSel.Remove(o.NUM_OPERACION); }
+
+    private async Task Ejecutar(Func<Task<HttpResponseMessage>> llamada, string exito, string metodo)
+    {
+        _trabajando = true;
+        try
+        {
+            var resp = await llamada();
+            if (resp.IsSuccessStatusCode) { Snackbar.Add(exito, Severity.Success); _lineasSel.Clear(); _opsSel.Clear(); await Recargar(); }
+            else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ConciliacionExtractoDialog), metodo);
+        }
+        finally { _trabajando = false; }
+    }
+
+    private async Task Automatica()
+    {
+        _trabajando = true;
+        try
+        {
+            var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Finanzas.ConciliacionBancaria}/extractos/{NumExtracto:0}/automatica", new ConciliacionAutoDto { NUM_DIAS_TOLERANCIA = _dias });
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ConciliacionExtractoDialog), nameof(Automatica)); return; }
+            var d = (await resp.Content.ReadFromJsonAsync<ApiResponse<ConciliacionAutoResultado>>())?.Data;
+            Snackbar.Add(d is null ? "Conciliación automática terminada." : $"Conciliadas {d.CAN_EXACTAS + d.CAN_MONTO_FECHA} ({d.CAN_EXACTAS} por número de operación, {d.CAN_MONTO_FECHA} por importe y fecha); {d.CAN_SUGERIDAS} sugeridas; {d.CAN_PENDIENTES} pendientes.", Severity.Success);
+            _lineasSel.Clear(); _opsSel.Clear(); await Recargar();
+        }
+        finally { _trabajando = false; }
+    }
+
+    private Task ConciliarSeleccion() => Ejecutar(() => Http.PutAsJsonAsync($"{ApiRoutes.Finanzas.ConciliacionBancaria}/extractos/{NumExtracto:0}/manual",
+        new ConciliacionManualDto { NUM_LINEAS = _lineasSel.ToList(), NUM_OPERACIONES = _opsSel.ToList() }), "Conciliado.", nameof(ConciliarSeleccion));
+
+    private async Task Ajuste()
+    {
+        var l = LineasElegidas.FirstOrDefault(); if (l is null) return;
+        var dlg = await DialogService.ShowAsync<ConciliacionAjusteDialog>("Registrar ajuste", new DialogParameters { ["NumExtracto"] = NumExtracto, ["Linea"] = l, ["Tipos"] = TiposAjuste }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false });
+        if ((await dlg.Result) is { Canceled: false }) { _lineasSel.Clear(); _opsSel.Clear(); await Recargar(); }
+    }
+
+    private async Task Ignorar()
+    {
+        var dlg = await DialogService.ShowAsync<ConciliacionMotivoDialog>("Ignorar líneas del banco", new DialogParameters
+            { ["Mensaje"] = "Una línea ignorada no se concilia ni se ajusta (por ejemplo, un movimiento que contabilidad registra por otro lado). Escribe el motivo.", ["Etiqueta"] = "Motivo", ["Boton"] = "Ignorar" },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false });
+        var r = await dlg.Result;
+        if (r is null || r.Canceled || r.Data is not string motivo) return;
+        await Ejecutar(async () =>
+        {
+            HttpResponseMessage? ultima = null;
+            foreach (var n in _lineasSel.ToList())
+            {
+                ultima = await Http.PutAsJsonAsync($"{ApiRoutes.Finanzas.ConciliacionBancaria}/extractos/{NumExtracto:0}/ignorar", new ConciliacionIgnorarDto { NUM_LINEA = n, FLG_IGNORAR = true, DES_MOTIVO = motivo });
+                if (!ultima.IsSuccessStatusCode) break;
+            }
+            return ultima!;
+        }, "Líneas ignoradas.", nameof(Ignorar));
+    }
+
+    private Task Restaurar() => Ejecutar(async () =>
+    {
+        HttpResponseMessage? ultima = null;
+        foreach (var n in _lineasSel.ToList())
+        {
+            ultima = await Http.PutAsJsonAsync($"{ApiRoutes.Finanzas.ConciliacionBancaria}/extractos/{NumExtracto:0}/ignorar", new ConciliacionIgnorarDto { NUM_LINEA = n, FLG_IGNORAR = false });
+            if (!ultima.IsSuccessStatusCode) break;
+        }
+        return ultima!;
+    }, "Líneas de nuevo pendientes.", nameof(Restaurar));
+
+    private Task Desconciliar(ExtractoLinea l) => Ejecutar(() => Http.PutAsync($"{ApiRoutes.Finanzas.ConciliacionBancaria}/conciliaciones/{l.NUM_CONCILIACION:0}/grupos/{l.NUM_GRUPO}/desconciliar", null),
+        "Desconciliado: las líneas y operaciones vuelven a estar pendientes.", nameof(Desconciliar));
+}

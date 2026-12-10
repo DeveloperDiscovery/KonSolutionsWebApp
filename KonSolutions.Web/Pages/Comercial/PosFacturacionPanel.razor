@@ -1,0 +1,128 @@
+@using System.Globalization
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Comercial
+@using System.Net.Http.Json
+@inject ErrorLogService ErrorLog
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject IDialogService DialogService
+@inject IJSRuntime JS
+
+@* Pestana Facturacion: lo ya emitido y cobrado en el turno del cajero (una fila por cuenta cobrada). *@
+<div data-panel="facturacion">
+    <div class="d-flex align-center gap-2 mb-2 flex-wrap">
+        <MudText Typo="Typo.subtitle1"><b>Emitido y cobrado en tu turno</b></MudText>
+        <MudChip T="string" Size="Size.Small" data-resumen="cuentas">@_filas.Count cuenta(s)</MudChip>
+        <MudChip T="string" Size="Size.Small" data-resumen="cobrado">Cobrado @N2(_filas.Sum(f => f.VAL_COBRADO))</MudChip>
+        <MudChip T="string" Size="Size.Small" data-resumen="pendientes">@_filas.Count(f => !f.FLG_EMITIDO) por emitir</MudChip>
+        <MudChip T="string" Size="Size.Small" data-resumen="sunat-por-enviar">@_filas.Count(PorEnviar) por enviar a SUNAT</MudChip>
+        <MudChip T="string" Size="Size.Small" data-resumen="boletas-resumen">@_filas.Count(f => f.FLG_BOLETA && f.FLG_EMITIDO && f.COD_ESTADO_ALIAS != "ACE") boleta(s) en el resumen del día</MudChip>
+        <MudSpacer />
+        <MudButton Variant="Variant.Filled" Style="@EstilosBoton.Confirmar" Size="Size.Small" Disabled="@(_trabajando || !_filas.Any(PorEnviar))" OnClick="EnviarPendientes" data-accion="enviar-pendientes-sunat">Enviar pendientes a SUNAT</MudButton>
+        <MudButton Variant="Variant.Outlined" Style="@EstilosBoton.Contorno" Size="Size.Small" Disabled="@(_trabajando || !_filas.Any(f => f.FLG_BOLETA && f.FLG_EMITIDO && f.COD_ESTADO_ALIAS != "ACE"))" OnClick="EnviarResumen" data-accion="enviar-resumen-boletas">Enviar resumen del día</MudButton>
+        <MudButton Variant="Variant.Outlined" Style="@EstilosBoton.Contorno" Size="Size.Small" OnClick="Cargar" data-accion="actualizar-facturacion">Actualizar</MudButton>
+    </div>
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" data-error="facturacion">@_error</MudAlert>
+    }
+    <GridTabla T="PosFacturacionFila" Items="_filas" Columnas="_cols" Clave="pos-facturacion" Altura="360px" RowsPerPage="20" TextoVacio="Aún no se cobró ninguna cuenta en este turno.">
+        <Acciones>
+            @if (context.FLG_EMITIDO && !context.FLG_BOLETA && context.NUM_REGISTRO_COMPROBANTE is { } n)
+            {
+                @if (context.COD_ESTADO_ALIAS is "EMI" or "REC")
+                {
+                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_trabajando" OnClick="@(() => Enviar(n))" data-accion="enviar-sunat" data-registro="@n">@(context.COD_ESTADO_ALIAS == "REC" ? "Reenviar" : "Enviar a SUNAT")</MudButton>
+                }
+            }
+            @if (context.FLG_EMITIDO && context.NUM_REGISTRO_COMPROBANTE is { } m)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_trabajando" OnClick="@(() => VerPdf(m, context.NUM_COMPROBANTE_PAGO))" data-accion="pdf-comprobante" data-registro="@m">PDF</MudButton>
+            }
+        </Acciones>
+    </GridTabla>
+</div>
+
+@code {
+    private List<PosFacturacionFila> _filas = new();
+    private string? _error;
+    private bool _trabajando;
+    private static bool PorEnviar(PosFacturacionFila f) => f.FLG_EMITIDO && !f.FLG_BOLETA && f.COD_ESTADO_ALIAS is "EMI" or "REC";
+    private static string N2(decimal v) => v.ToString("N2", CultureInfo.InvariantCulture);
+
+    private IReadOnlyList<GridColumna<PosFacturacionFila>>? _c;
+    private IReadOnlyList<GridColumna<PosFacturacionFila>> _cols => _c ??= new List<GridColumna<PosFacturacionFila>>
+    {
+        new() { Titulo = "Cuenta", Texto = x => $"{x.DES_UNIDAD_COMERCIAL} · N.º {x.NUM_PEDIDO_COMERCIAL}", Orden = x => x.NUM_PEDIDO_COMERCIAL },
+        new() { Titulo = "Comprobante", Texto = x => PosReglas.TextoComprobante(x) },
+        new() { Titulo = "Cliente", Texto = x => x.DES_CLIENTE ?? "Cliente varios" },
+        new() { Titulo = "Medios de pago", Texto = x => x.DES_FORMAS_PAGO },
+        new() { Titulo = "Hora", Texto = x => x.FEC_COBRO?.ToString("HH:mm"), Orden = x => x.FEC_COBRO, Alineacion = GridAlineacion.Centro, Ancho = "80px" },
+        new() { Titulo = "Consumo", Texto = x => N2(x.VAL_CONSUMO), Orden = x => x.VAL_CONSUMO, Alineacion = GridAlineacion.Derecha },
+        new() { Titulo = "Propina", Texto = x => x.VAL_PROPINA > 0 ? N2(x.VAL_PROPINA) : "", Orden = x => x.VAL_PROPINA, Alineacion = GridAlineacion.Derecha },
+        new() { Titulo = "Total", Texto = x => N2(x.VAL_TOTAL), Orden = x => x.VAL_TOTAL, Alineacion = GridAlineacion.Derecha },
+        new() { Titulo = "Cobrado", Texto = x => N2(x.VAL_COBRADO), Orden = x => x.VAL_COBRADO, Alineacion = GridAlineacion.Derecha },
+        new() { Titulo = "SUNAT", Texto = x => PosReglas.EstadoSunat(x) },
+    };
+
+    protected override async Task OnInitializedAsync() => await Cargar();
+
+    private async Task Cargar()
+    {
+        var resp = await Http.GetAsync($"{ApiRoutes.Comercial.Pos}/facturacion");
+        if (!resp.IsSuccessStatusCode) { _error = "No se pudo leer lo cobrado del turno."; return; }
+        _error = null;
+        _filas = (await System.Net.Http.Json.HttpContentJsonExtensions.ReadFromJsonAsync<ApiResponse<List<PosFacturacionFila>>>(resp.Content))?.Data ?? new();
+    }
+
+    private async Task<T?> Llama<T>(Func<Task<HttpResponseMessage>> f, string fallo) where T : class
+    {
+        _trabajando = true;
+        try
+        {
+            var resp = await f();
+            ApiResponse<T>? b = null; try { b = await resp.Content.ReadFromJsonAsync<ApiResponse<T>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+            if (!resp.IsSuccessStatusCode || b?.Data is null) { Snackbar.Add(b?.Message ?? $"{fallo} ({(int)resp.StatusCode}).", Severity.Error); return null; }
+            return b.Data;
+        }
+        catch (Exception ex) { await ErrorLog.AvisarAsync(Snackbar, ex, nameof(PosFacturacionPanel), nameof(Llama), fallo); return null; }
+        finally { _trabajando = false; }
+    }
+
+    private static void Avisa(ISnackbar sn, PosSunatResultado r, string que) =>
+        sn.Add(r.Resultado switch { "ACE" => $"{que}: aceptado por SUNAT.", "REC" => $"{que}: rechazado por SUNAT ({r.Codigo}) {r.Descripcion}", _ => $"{que}: SUNAT no respondió ({r.Descripcion}). Puedes reintentar." }, r.Resultado == "ACE" ? Severity.Success : r.Resultado == "REC" ? Severity.Error : Severity.Warning);
+
+    private async Task Enviar(decimal numRegistro)
+    {
+        var r = await Llama<PosSunatResultado>(() => Http.PostAsync($"{ApiRoutes.Comercial.Pos}/facturacion/{numRegistro}/enviar-sunat", null), "No se pudo enviar a SUNAT");
+        if (r is not null) Avisa(Snackbar, r, "Comprobante");
+        await Cargar();
+    }
+
+    private async Task EnviarPendientes()
+    {
+        var r = await Llama<PosSunatPendientes>(() => Http.PostAsync($"{ApiRoutes.Comercial.Pos}/facturacion/enviar-pendientes-sunat", null), "No se pudo enviar a SUNAT");
+        if (r is not null)
+            Snackbar.Add($"Enviados {r.Enviados}: {r.Aceptados} aceptado(s), {r.Rechazados} rechazado(s), {r.Errores} con error." + (r.Detalle.Count > 0 ? " " + string.Join(" · ", r.Detalle.Take(3)) : ""), r.Rechazados + r.Errores == 0 ? Severity.Success : Severity.Warning);
+        await Cargar();
+    }
+
+    private async Task EnviarResumen()
+    {
+        var r = await Llama<PosSunatResultado>(() => Http.PostAsync($"{ApiRoutes.Comercial.Pos}/facturacion/resumen-boletas", null), "No se pudo enviar el resumen");
+        if (r is not null) Avisa(Snackbar, r, "Resumen de boletas");
+        await Cargar();
+    }
+
+    private async Task VerPdf(decimal numRegistro, string? numero)
+    {
+        try
+        {
+            using var resp = await Http.GetAsync($"{ApiRoutes.Comercial.Pos}/facturacion/{numRegistro}/pdf");
+            if (!resp.IsSuccessStatusCode) { Snackbar.Add("No se pudo generar el PDF del comprobante.", Severity.Warning); return; }
+            var url = await JS.InvokeAsync<string>("blobViewer.crear", await resp.Content.ReadAsByteArrayAsync(), "application/pdf");
+            await DialogService.ShowAsync<ComprobantePdfDialog>("", new DialogParameters { ["Url"] = url, ["Titulo"] = $"Comprobante {numero}" }, new DialogOptions { FullScreen = true, CloseButton = false, CloseOnEscapeKey = true });
+        }
+        catch (Exception ex) { await ErrorLog.AvisarAsync(Snackbar, ex, nameof(PosFacturacionPanel), nameof(VerPdf), "No se pudo abrir el PDF"); }
+    }
+}

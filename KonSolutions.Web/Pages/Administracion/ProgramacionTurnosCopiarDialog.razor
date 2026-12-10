@@ -1,0 +1,89 @@
+@using KONSolutions.Shared.Models.Administracion
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+
+@* COPIAR la programación de un rango de fechas a otro: el rango de origen se repite desde la fecha destino (hasta la fecha final destino; si no se indica, la misma cantidad de días). Omite lo que ya existe o se cruzaría. *@
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2"><MudIcon Icon="@Icons.Material.Filled.ContentCopy" Color="Color.Primary" /><span>Copiar programación</span></div>
+    </TitleContent>
+    <DialogContent>
+        @if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">@_error</MudAlert> }
+        @if (_resultado is not null) { <MudAlert Severity="Severity.Success" Dense="true" Class="mb-2">Copiados <b>@_resultado.Copiados</b> · omitidos (ya existían o se cruzaban) <b>@_resultado.Omitidos</b>@(_resultado.Eliminados > 0 ? $" · reemplazados {_resultado.Eliminados}" : "")</MudAlert> }
+        <MudGrid Spacing="2">
+            <MudItem xs="12" sm="6"><AriaCombo TItem="ComboboxItem" Items="_sucursales" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_sucursal" ValueChanged="OnSucursal" Label="Sucursal" Class="mb-0" /></MudItem>
+            <MudItem xs="12" sm="6"><AriaCombo TItem="ComboboxItem" Items="_zonas" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" @bind-Value="_zona" Label="Zona (vacío = todas)" Disabled="@string.IsNullOrEmpty(_sucursal)" Class="mb-0" /></MudItem>
+            <MudItem xs="12"><MudText Class="mono" Style="opacity:.6;font-size:.78rem;">ORIGEN (lo que se copia)</MudText></MudItem>
+            <MudItem xs="6"><MudDatePicker Label="Desde" @bind-Date="_origenDesde" Variant="Variant.Outlined" Class="mb-0" /></MudItem>
+            <MudItem xs="6"><MudDatePicker Label="Hasta" @bind-Date="_origenHasta" Variant="Variant.Outlined" Class="mb-0" /></MudItem>
+            <MudItem xs="12"><MudText Class="mono" Style="opacity:.6;font-size:.78rem;">DESTINO (donde se copia)</MudText></MudItem>
+            <MudItem xs="6"><MudDatePicker Label="Desde" @bind-Date="_destinoDesde" Variant="Variant.Outlined" Class="mb-0" /></MudItem>
+            <MudItem xs="6"><MudDatePicker Label="Hasta (opcional: repite el origen)" @bind-Date="_destinoHasta" Variant="Variant.Outlined" Clearable="true" Class="mb-0" /></MudItem>
+            <MudItem xs="12"><MudSwitch T="bool" @bind-Value="_reemplazar" Color="Color.Warning" Label="Reemplazar lo que ya hay en el destino (se borra antes de copiar)" /></MudItem>
+        </MudGrid>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Close(DialogResult.Ok(_resultado is not null)))" Variant="Variant.Filled" Style="@EstilosBoton.Cancelar" Disabled="_ocupado">@(_resultado is null ? "Cancelar" : "Cerrar")</MudButton>
+        <MudButton OnClick="Ejecutar" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.ContentCopy" Disabled="@(_ocupado || !Listo)">Copiar</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public string? SucursalInicial { get; set; }
+    [Parameter] public string? ZonaInicial { get; set; }
+    [Parameter] public DateTime OrigenDesde { get; set; } = DateTime.Today;
+    [Parameter] public DateTime OrigenHasta { get; set; } = DateTime.Today;
+
+    private string? _sucursal, _zona, _error;
+    private DateTime? _origenDesde, _origenHasta, _destinoDesde, _destinoHasta;
+    private bool _reemplazar, _ocupado;
+    private List<ComboboxItem> _sucursales = new(), _zonas = new();
+    private ProgramacionCopiarResultado? _resultado;
+
+    private bool Listo => !string.IsNullOrEmpty(_sucursal) && _origenDesde is not null && _origenHasta is not null && _destinoDesde is not null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _origenDesde = OrigenDesde.Date; _origenHasta = OrigenHasta.Date;
+        _destinoDesde = OrigenHasta.Date.AddDays(1);
+        _sucursales = await Combo(ApiRoutes.Estandar.SucursalesCombobox);
+        if (!string.IsNullOrEmpty(SucursalInicial))
+        {
+            _sucursal = SucursalInicial;
+            _zonas = await Combo($"{ApiRoutes.Zonificacion.Zonificaciones}/combobox/{Uri.EscapeDataString(SucursalInicial)}");
+            _zona = ZonaInicial;
+        }
+    }
+
+    private async Task<List<ComboboxItem>> Combo(string ruta)
+    {
+        try { return (await Http.GetFromJsonAsync<ApiResponse<List<ComboboxItem>>>(ruta))?.Data ?? new(); }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ProgramacionTurnosCopiarDialog), nameof(Combo)); return new(); }
+    }
+
+    private async Task OnSucursal(string? v)
+    {
+        _sucursal = string.IsNullOrWhiteSpace(v) ? null : v; _zona = null;
+        _zonas = _sucursal is null ? new() : await Combo($"{ApiRoutes.Zonificacion.Zonificaciones}/combobox/{Uri.EscapeDataString(_sucursal)}");
+    }
+
+    private async Task Ejecutar()
+    {
+        _error = null; _resultado = null; _ocupado = true;
+        try
+        {
+            var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Administracion.ProgramacionTurnos}/copiar", new
+            {
+                COD_SUCURSAL = _sucursal, COD_ZONIFICACION = string.IsNullOrEmpty(_zona) ? null : _zona,
+                FEC_ORIGEN_DESDE = _origenDesde, FEC_ORIGEN_HASTA = _origenHasta, FEC_DESTINO_DESDE = _destinoDesde, FEC_DESTINO_HASTA = _destinoHasta, REEMPLAZAR = _reemplazar
+            });
+            var r = await resp.Content.ReadFromJsonAsync<ApiResponse<ProgramacionCopiarResultado>>();
+            if (resp.IsSuccessStatusCode && r?.Data is not null) { _resultado = r.Data; Snackbar.Add($"{r.Data.Copiados} asignación(es) copiada(s).", Severity.Success); }
+            else _error = string.IsNullOrWhiteSpace(r?.Message) ? $"No se pudo copiar ({(int)resp.StatusCode})." : r!.Message;
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ProgramacionTurnosCopiarDialog), nameof(Ejecutar)); _error = "No se pudo copiar la programación."; }
+        finally { _ocupado = false; }
+    }
+}

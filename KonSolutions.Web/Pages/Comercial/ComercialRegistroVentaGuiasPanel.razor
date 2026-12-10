@@ -1,0 +1,83 @@
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Shared.Common
+@using System.Net.Http.Json
+@inject HttpClient Http
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+@inject KONSolutions.Web.Services.ConfigService ConfigSvc
+
+@*
+    Pestaña Guías de remisión del Registro de Ventas, al lado de Líneas. Lista las guías (movimientos de almacén de salida comercial) del cliente que todavía tienen líneas por facturar
+    y deja traer sus ítems al detalle del comprobante. Las reglas (qué es una salida comercial, lo pendiente, una línea no se trae dos veces) las valida el script 210.
+*@
+
+@if (NumRegistro <= 0)
+{
+    <MudAlert Severity="Severity.Info" Dense="true" data-aviso="sin-cabecera">Guarda el borrador con el cliente para traer ítems de sus guías de remisión.</MudAlert>
+}
+else
+{
+    <div class="d-flex align-center gap-2 mb-2">
+        <MudIconButton Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" OnClick="CargarAsync" Title="Actualizar" data-accion="guias-actualizar" />
+        <span class="mono" style="opacity:.7;">Guías de salida del cliente</span>
+    </div>
+    <MudDataGrid T="ComercialRegistroVentaGuia" Items="_guias" Dense="true" Hover="true" Striped="true" FixedHeader="true" data-grilla="guias" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica">
+        <Columns>
+            <TemplateColumn Title="Movimiento" Sortable="false"><CellTemplate><span class="mono" data-guia="@context.Item.NUM_MOVIMIENTO_ALMACEN.ToString("0")">@context.Item.NUM_MOVIMIENTO_ALMACEN.ToString("0")</span></CellTemplate></TemplateColumn>
+            <TemplateColumn Title="Fecha" Sortable="false"><CellTemplate>@context.Item.FEC_MOVIMENTO_ALMACEN?.ToString("dd/MM/yyyy")</CellTemplate></TemplateColumn>
+            <TemplateColumn Title="Guía" Sortable="false"><CellTemplate>@((context.Item.COD_TIPO_GUIA + " " + context.Item.NUM_GUIA).Trim())</CellTemplate></TemplateColumn>
+            <TemplateColumn Title="Tipo de movimiento" Sortable="false"><CellTemplate>@context.Item.DES_TIPO_MOVIMIENTO</CellTemplate></TemplateColumn>
+            <TemplateColumn Title="Observación" Sortable="false"><CellTemplate>@context.Item.DES_OBSERVACION</CellTemplate></TemplateColumn>
+            <TemplateColumn Title="Líneas" Sortable="false" CellStyle="text-align:right;"><CellTemplate>@context.Item.NUM_LINEAS</CellTemplate></TemplateColumn>
+            <TemplateColumn Title="Por facturar" Sortable="false" CellStyle="text-align:right;"><CellTemplate><span data-celda="pendientes">@context.Item.NUM_LINEAS_PENDIENTES</span></CellTemplate></TemplateColumn>
+            <TemplateColumn Title="En este comprobante" Sortable="false" CellStyle="text-align:right;"><CellTemplate>@context.Item.NUM_LINEAS_EN_COMPROBANTE</CellTemplate></TemplateColumn>
+            <TemplateColumn Title="" Sortable="false">
+                <CellTemplate>
+                    @{ var g = context.Item; }
+                    @if (!SoloLectura)
+                    {
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.Input" OnClick="@(() => TraerAsync(g))"
+                                   Disabled="@(g.NUM_LINEAS_PENDIENTES == 0)" data-accion="guia-traer" data-guia="@g.NUM_MOVIMIENTO_ALMACEN.ToString("0")">Traer líneas</MudButton>
+                    }
+                </CellTemplate>
+            </TemplateColumn>
+        </Columns>
+        <NoRecordsContent><MudText Class="pa-6 mono" Style="opacity:.5;" data-vacio="guias">@(_cargado ? "El cliente no tiene guías de salida pendientes de facturar." : "Cargando…")</MudText></NoRecordsContent>
+        <PagerContent><MudDataGridPager T="ComercialRegistroVentaGuia" /></PagerContent>
+    </MudDataGrid>
+}
+
+@code {
+    [Parameter] public decimal NumRegistro { get; set; }
+    [Parameter] public bool SoloLectura { get; set; }
+    /// <summary>Las líneas del comprobante cambiaron: el panel recarga el detalle.</summary>
+    [Parameter] public EventCallback OnCambio { get; set; }
+
+    private List<ComercialRegistroVentaGuia> _guias = new();
+    private bool _cargado;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (NumRegistro > 0 && !_cargado) await CargarAsync();
+    }
+
+    private async Task CargarAsync()
+    {
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<ComercialRegistroVentaGuia>>>($"{ApiRoutes.Comercial.RegistroVentas}/{NumRegistro:0}/guias");
+            _guias = r?.Data ?? new();
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialRegistroVentaGuiasPanel), nameof(CargarAsync)); }
+        _cargado = true;
+    }
+
+    private async Task TraerAsync(ComercialRegistroVentaGuia g)
+    {
+        var dlg = await DialogService.ShowAsync<ComercialRegistroVentaGuiaLineasDialog>($"Líneas de la guía {g.NUM_MOVIMIENTO_ALMACEN:0}",
+            new DialogParameters { [nameof(ComercialRegistroVentaGuiaLineasDialog.NumRegistro)] = NumRegistro, [nameof(ComercialRegistroVentaGuiaLineasDialog.NumMovimiento)] = g.NUM_MOVIMIENTO_ALMACEN },
+            new DialogOptions { MaxWidth = MaxWidth.ExtraLarge, FullWidth = true, CloseOnEscapeKey = true });
+        var res = await dlg.Result;
+        if (res is { Canceled: false }) { await CargarAsync(); await OnCambio.InvokeAsync(); }
+    }
+}

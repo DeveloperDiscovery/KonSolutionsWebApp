@@ -1,0 +1,146 @@
+@page "/comercial/pos-rendicion-cuentas"
+@attribute [Authorize]
+@using System.Globalization
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Comercial
+@inject HttpClient Http
+@inject ConfigService ConfigSvc
+
+@*
+    Rendicion de cuentas de los gastos de caja (solo administrador): se eligen los gastos pendientes de UNA caja y se genera la rendicion (una rendicion de cuentas de esa caja); cada gasto se aprueba 1 a 1 y con todos aprobados la rendicion queda aprobada.
+    Facturas y boletas con RUC entran al Registro de Compras con la operacion de compra (clase + tipo) y el IGV de su formulacion;
+    los gastos sin comprobante se sustentan con planilla de movilidad, declaracion jurada o liquidacion de compra.
+*@
+<PageTitle>Rendición de cuentas · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<style>
+    .pr { --dv-line:var(--line,#dde3ea); --dv-muted:color-mix(in srgb, var(--ink,#16212e) 60%, transparent); --dv-grid:color-mix(in srgb, var(--ink,#16212e) 10%, transparent); }
+    .pr h2 { font-size:15px; margin:0; font-weight:700; }
+    .pr .hint { color:var(--dv-muted); font-size:12px; margin-top:2px; }
+    .pr-fg { display:flex; flex-direction:column; gap:4px; min-width:0; }
+    .pr-fg > label { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--dv-muted); font-weight:600; }
+    .pr-filtros { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:flex-end; margin-bottom:10px; }
+    .pr select, .pr input[type=date], .pr input[type=text] { font:inherit; font-size:13px; padding:5px 8px; border:1px solid var(--dv-line); border-radius:6px; background:var(--paper,#fff); color:inherit; min-width:0; }
+    .pr-tabs { display:flex; gap:4px; border-bottom:1px solid var(--dv-line); margin:10px 0 12px; flex-wrap:wrap; }
+    .pr-tab { border:0; background:transparent; color:inherit; font:inherit; font-size:14px; padding:8px 16px; cursor:pointer; border-bottom:3px solid transparent; }
+    .pr-tab[aria-selected="true"] { border-bottom-color:#16405f; font-weight:700; }
+    .pr-p { background:var(--paper,#fff); border:1px solid var(--dv-line); border-radius:10px; padding:14px 16px; min-width:0; margin-bottom:12px; }
+    .pr-head { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+    .pr table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+    .pr th, .pr td { padding:7px 8px; text-align:right; border-bottom:1px solid var(--dv-grid); white-space:nowrap; vertical-align:top; }
+    .pr th:first-child, .pr td:first-child, .pr td.l, .pr th.l { text-align:left; white-space:normal; }
+    .pr th { font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--dv-muted); font-weight:600; }
+    .pr-scroll { overflow-x:auto; }
+    .pr-pill { display:inline-block; font-size:11px; font-weight:600; padding:1px 8px; border-radius:999px; background:var(--dv-grid); color:var(--dv-muted); }
+    .pr-pill.ok { background:#e1f3e8; color:#1f6b3b; } .pr-pill.warn { background:#fbe5e3; color:#a8322a; } .pr-pill.tip { background:#fbf0dc; color:#a56410; }
+    .pr-btn { border:1px solid #16405f; background:#16405f; color:#fff; border-radius:6px; padding:6px 14px; font:inherit; font-size:13px; cursor:pointer; }
+    .pr-btn.sec { background:var(--paper,#fff); color:#16405f; } .pr-btn[disabled] { opacity:.5; cursor:default; }
+    .pr-link { background:none; border:0; color:#2a6f9e; font:inherit; cursor:pointer; padding:0; text-decoration:underline; }
+    .pr-vacio { padding:24px 0; text-align:center; color:var(--dv-muted); }
+    .pr-note { border-radius:8px; padding:10px 12px; font-size:13px; background:var(--dv-grid); }
+    .pr-note.warn { background:#fbe5e3; color:#a8322a; } .pr-note.ok { background:#e1f3e8; color:#1f6b3b; }
+    .pr-resumen { display:flex; flex-wrap:wrap; gap:12px 24px; align-items:flex-end; }
+    .pr-resumen .v { font-size:22px; font-weight:700; font-variant-numeric:tabular-nums; }
+    .pr-sust { display:grid; gap:4px; min-width:200px; }
+</style>
+<div class="pr">
+<div class="d-flex align-center gap-3 mb-2 flex-wrap"><MudText Typo="Typo.h5">Rendición de cuentas</MudText><MudText Typo="Typo.body2" Style="opacity:.7;">Gastos de caja · solo administrador</MudText></div>
+
+@if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2" data-error="pr">@_error</MudAlert> }
+@if (!string.IsNullOrEmpty(_ok)) { <MudAlert Severity="Severity.Success" Dense="true" Class="mb-2" data-ok="pr">@_ok</MudAlert> }
+@if (_cargando) { <MudProgressLinear Indeterminate="true" /> }
+
+<div class="pr-tabs" role="tablist" data-tabs="1">
+    <button type="button" role="tab" class="pr-tab" aria-selected="@(_tab == "pendientes" ? "true" : "false")" @onclick='@(() => CambiarTabAsync("pendientes"))' data-tab="pendientes">Pendientes de rendir</button>
+    <button type="button" role="tab" class="pr-tab" aria-selected="@(_tab == "hechas" ? "true" : "false")" @onclick='@(() => CambiarTabAsync("hechas"))' data-tab="hechas">Rendiciones hechas</button>
+</div>
+
+@if (_tab == "pendientes")
+{
+    <div class="pr-filtros" data-filtros="1">
+        <div class="pr-fg"><label for="pr-caja">Caja</label><select id="pr-caja" value="@_caja" @onchange="@(e => { _caja = e.Value?.ToString() ?? ""; _sel.Clear(); })" data-campo="caja"><option value="">Todas</option>@foreach (var c in _cajas) { <option value="@c">@c</option> }</select></div>
+        <div class="pr-fg"><label for="pr-desde">Desde</label><input id="pr-desde" type="date" value="@_desde" @onchange="@(e => _desde = e.Value?.ToString() ?? "")" data-campo="desde" /></div>
+        <div class="pr-fg"><label for="pr-hasta">Hasta</label><input id="pr-hasta" type="date" value="@_hasta" @onchange="@(e => _hasta = e.Value?.ToString() ?? "")" data-campo="hasta" /></div>
+        <button type="button" class="pr-btn sec" @onclick="CargarPendientesAsync" data-accion="buscar">Buscar</button>
+    </div>
+    @if (_pend is not null && Visibles().Count == 0) { <div class="pr-vacio" data-vacio="pendientes">No hay gastos pendientes de rendir.</div> }
+    else if (_pend is not null)
+    {
+        <section class="pr-p" data-panel="pendientes"><div class="pr-scroll"><table data-tabla="pendientes">
+            <thead><tr><th class="l"></th><th class="l">Gasto</th><th class="l">Comprobante</th><th>Base</th><th>IGV</th><th>Importe</th><th class="l">Compras</th><th class="l">Sustento</th></tr></thead>
+            <tbody>
+            @foreach (var g in Visibles())
+            {
+                var n = g.NUM_GASTO;
+                <tr data-gasto="@n">
+                    <td class="l"><input type="checkbox" checked="@_sel.Contains(n)" @onchange="@(e => Marcar(n, (bool)(e.Value ?? false)))" data-campo="sel" /></td>
+                    <td class="l"><b>@g.DES_CATEGORIA</b> <span class="hint">@g.COD_CAJA · @g.FEC_GASTO.ToString("dd/MM HH:mm")</span><div class="hint">@g.DES_MOTIVO@(string.IsNullOrEmpty(g.DES_PROVEEDOR) ? "" : " · " + g.DES_PROVEEDOR)</div></td>
+                    <td class="l">@if (g.COD_TIPO_COMPROBANTE == "N") { <span class="pr-pill warn" data-comp="N">Sin comprobante</span> }
+                        else { <span class="pr-pill @(g.FLG_FALTA_IMAGEN ? "tip" : "ok")" data-comp="@g.COD_TIPO_COMPROBANTE">@(g.COD_TIPO_COMPROBANTE == "F" ? "Factura" : g.COD_TIPO_COMPROBANTE == "R" ? "Recibo por honorarios" : "Boleta") @g.NUM_COMPROBANTE@(g.FLG_FALTA_IMAGEN ? " · falta imagen" : "")</span><div class="hint">@(string.IsNullOrEmpty(g.NUM_RUC_PROVEEDOR) ? "Sin RUC" : "RUC " + g.NUM_RUC_PROVEEDOR)@(g.FEC_EMISION is { } fe ? " · " + fe.ToString("dd/MM/yyyy") : "")</div> }</td>
+                    <td>@(g.VAL_BASE_IMPONIBLE is { } b ? M(b) : "—")</td><td>@(g.VAL_IGV is { } ig ? M(ig) : "—")</td><td><b>@M(g.VAL_IMPORTE)</b></td>
+                    <td class="l">@if (g.FLG_ENTRA_COMPRAS) { <span class="pr-pill ok" data-compras="1">@g.COD_CLASE_OPERACION · @g.COD_TIPO_OPERACION</span> } else if (g.COD_TIPO_COMPROBANTE != "N") { <span class="pr-pill tip" data-compras="0">Sin RUC: no entra</span> } else { <span class="hint">—</span> }</td>
+                    <td class="l">@if (g.COD_TIPO_COMPROBANTE == "N")
+                        {
+                            <div class="pr-sust"><select value="@Sust(n).Doc" @onchange="@(e => Sust(n).Doc = e.Value?.ToString() ?? "")" data-campo="sust-doc"><option value="">Documento…</option>@foreach (var (cod, txt) in _docs) { <option value="@cod">@txt</option> }</select>
+                            <input type="text" maxlength="300" placeholder="Descripción del sustento" value="@Sust(n).Des" @onchange="@(e => Sust(n).Des = e.Value?.ToString() ?? "")" data-campo="sust-des" /></div>
+                        } else { <span class="hint">—</span> }</td>
+                </tr>
+            }
+            </tbody></table></div></section>
+        <section class="pr-p" data-panel="resumen">
+            <div class="pr-resumen">
+                <div><div class="hint">Gastos elegidos</div><div class="v" data-resumen="n">@_sel.Count</div></div>
+                <div><div class="hint">Total a rendir</div><div class="v" data-resumen="total">@M(TotalSel())</div></div>
+                <div><div class="hint">Entran a compras</div><div class="v" data-resumen="compras">@Seleccionados().Count(g => g.FLG_ENTRA_COMPRAS)</div></div>
+                <div class="pr-fg" style="flex:1;min-width:220px;"><label for="pr-obs">Observación</label><input id="pr-obs" type="text" maxlength="500" value="@_obs" @onchange="@(e => _obs = e.Value?.ToString() ?? "")" data-campo="observacion" /></div>
+                <button type="button" class="pr-btn" @onclick="AprobarAsync" disabled="@(Problema() is not null || _enviando)" data-accion="aprobar">Generar rendición</button>
+            </div>
+            @if (Problema() is { } pr) { <div class="pr-note warn" style="margin-top:10px;" data-problema="1">@pr</div> }
+            else if (_sel.Count > 0) { <div class="pr-note ok" style="margin-top:10px;" data-listo="1">Todo listo: las facturas, boletas y recibos con RUC ya están en el Registro de Compras desde que se registró el gasto; la rendición los deja rendidos.</div> }
+        </section>
+    }
+}
+else
+{
+    @if (_hechas is not null && _hechas.Rendiciones.Count == 0) { <div class="pr-vacio" data-vacio="hechas">Todavía no hay rendiciones.</div> }
+    else if (_hechas is not null)
+    {
+        <section class="pr-p" data-panel="hechas"><div class="pr-scroll"><table data-tabla="rendiciones">
+            <thead><tr><th class="l">N°</th><th class="l">Fecha</th><th class="l">Caja</th><th>Gastos</th><th>Compras</th><th>Total</th><th class="l">Estado</th><th></th></tr></thead>
+            <tbody>
+            @foreach (var r in _hechas.Rendiciones)
+            {
+                var num = r.NUM_RENDICION_CUENTAS; var anulada = r.COD_ESTADO_ALIAS == "ANU"; var viva = r.COD_ESTADO_ALIAS is "ABI" or "APR";
+                <tr data-rendicion="@num.ToString("0")" style="@(anulada ? "opacity:.6;" : "")">
+                    <td class="l"><button type="button" class="pr-link" @onclick="@(() => _abierta = _abierta == num ? null : num)" data-accion="detalle">@num.ToString("0")</button></td>
+                    <td class="l">@r.FEC_RENDICION_CUENTAS.ToString("dd/MM/yyyy")</td><td class="l">@r.COD_CAJA</td><td>@r.GASTOS</td><td>@r.COMPRAS</td><td><b>@M(r.VAL_RENDICION)</b></td>
+                    <td class="l"><span data-estado="@r.COD_ESTADO_ALIAS"><EstadoChip Estado="@(r.DES_ESTADO ?? r.COD_ESTADO_ALIAS)" BackColor="@r.DES_BACKCOLOR" ForeColor="@r.DES_FORECOLOR" /></span>@if (r.PENDIENTES > 0 && !anulada) { <div class="hint" data-pendientes="@r.PENDIENTES">@r.PENDIENTES por aprobar</div> }@if (anulada) { <div class="hint">@r.DES_MOTIVO_ANULACION</div> }</td>
+                    <td>@if (viva) { <button type="button" class="pr-link" @onclick="@(() => AbrirAnular(num))" data-accion="anular">Anular</button> }</td></tr>
+                @if (_abierta == num)
+                {
+                    <tr data-detalle="@num.ToString("0")"><td colspan="8" class="l"><table>
+                        <thead><tr><th class="l">Gasto</th><th class="l">Comprobante</th><th>Base</th><th>IGV</th><th>Importe</th><th class="l">Compras</th><th class="l">Sustento</th><th class="l">Estado</th><th></th></tr></thead>
+                        <tbody>@foreach (var g in _hechas.Gastos.Where(x => x.NUM_RENDICION_CUENTAS == num))
+                        {
+                            <tr><td class="l">@g.DES_CATEGORIA · @g.DES_MOTIVO</td><td class="l">@(g.COD_TIPO_COMPROBANTE == "N" ? "Sin comprobante" : (g.COD_TIPO_COMPROBANTE == "F" ? "Factura " : g.COD_TIPO_COMPROBANTE == "R" ? "Recibo por honorarios " : "Boleta ") + g.NUM_COMPROBANTE)</td>
+                                <td>@(g.VAL_BASE_IMPONIBLE is { } b ? M(b) : "—")</td><td>@(g.VAL_IGV is { } ig ? M(ig) : "—")</td><td>@M(g.VAL_IMPORTE)</td>
+                                <td class="l">@(g.NUM_REGISTRO_COMPRA is { } rc ? $"Registro {rc:0} · {g.COD_CLASE_OPERACION} {g.COD_TIPO_OPERACION}" : "—")</td>
+                                <td class="l">@(string.IsNullOrEmpty(g.COD_DOCUMENTO_SUSTENTO) ? "—" : DocTxt(g.COD_DOCUMENTO_SUSTENTO) + ": " + g.DES_SUSTENTO)</td>
+                                <td class="l" data-estado-gasto="@g.NUM_GASTO"><span data-estado="@g.COD_ESTADO_ALIAS"><EstadoChip Estado="@(g.DES_ESTADO ?? "Pendiente de aprobar")" BackColor="@g.DES_BACKCOLOR" ForeColor="@g.DES_FORECOLOR" /></span></td>
+                                <td style="white-space:nowrap;">@if (viva) { var ng = g.NUM_GASTO;
+                                    @if (g.COD_ESTADO_ALIAS == "APR") { <button type="button" class="pr-link" @onclick="@(() => AprobarGastoAsync(num, ng, false))" data-accion="desaprobar">Desaprobar</button> }
+                                    else { <button type="button" class="pr-link" @onclick="@(() => AprobarGastoAsync(num, ng, true))" data-accion="aprobar-gasto">Aprobar</button> } }</td></tr>
+                        }</tbody></table></td></tr>
+                }
+                @if (_anulando == num)
+                {
+                    <tr data-anular-fila="@num.ToString("0")"><td colspan="8" class="l"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                        <input type="text" style="flex:1;min-width:220px;" placeholder="Motivo de la anulación" value="@_motAnular" @onchange="@(e => _motAnular = e.Value?.ToString() ?? "")" data-campo="motivo-anular" />
+                        <button type="button" class="pr-btn" @onclick="AnularAsync" data-accion="confirmar-anular">Anular rendición</button><button type="button" class="pr-btn sec" @onclick="@(() => _anulando = null)" data-accion="cancelar-anular">Cancelar</button></div>
+                        <div class="hint">Los gastos quedan libres y los comprobantes de compra creados se anulan.</div></td></tr>
+                }
+            }
+            </tbody></table></div></section>
+    }
+}
+</div>

@@ -1,0 +1,1040 @@
+@page "/comercial/pos"
+@attribute [Authorize]
+@using System.Globalization
+@using System.Net.Http.Json
+@using Blazored.LocalStorage
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Comercial
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject IDialogService DialogService
+@inject ErrorLogService ErrorLog
+@inject ILocalStorageService Store
+@inject ConfigService ConfigSvc
+@inject IServiceProvider Servicios
+
+@*
+    POS restaurante, paso 1: la cuenta de la mesa. No hay "abrir mesa": la mesa se apertura sola al enviar la primera comanda (el pedido PEDBN con su tipo de operacion nace ahi).
+    · Plano de mesas con su estado (ESTANDAR.ESTADOS del tipo de la unidad) y lo que lleva la cuenta.
+    · La carta es el catalogo de precios vigente (precio con IGV) y se ve como MOSAICOS o como CARRUSEL (la eleccion se recuerda en este equipo).
+    · Cada linea de la comanda admite observaciones de preparacion para la cocina.
+    · Las lineas ya enviadas van en una grilla estandar (GridTabla); las pendientes se arman a la derecha y se mandan juntas como una comanda.
+*@
+<PageTitle>POS Restaurante · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<div data-pos="raiz" class="@(_tactil ? "pos-tactil" : "")">
+<style>.pos-zoom>img,.pos-zoom>[data-diapositivas]{transition:transform .25s ease;transform-origin:center;}.pos-zoom:hover>img,.pos-zoom:hover>[data-diapositivas]{transform:scale(1.5);}.pos-ficha{box-sizing:border-box;width:max-content;min-width:230px;max-width:360px;background:var(--mud-palette-surface,#fff);color:var(--mud-palette-text-primary,#222);font-size:12px;line-height:1.35;border:1px solid var(--mud-palette-lines-default,#d8d8d8);border-left:6px solid var(--fc,var(--mud-palette-text-disabled));border-radius:8px;padding:9px 12px 10px;box-shadow:0 10px 28px rgba(0,0,0,.24),0 2px 6px rgba(0,0,0,.14);}.pos-ficha-cab{display:flex;align-items:center;margin-bottom:5px;}.pos-ficha-tipo{font-size:10px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;padding:1px 8px;border-radius:9px;background:color-mix(in srgb,var(--fc) 16%,transparent);border:1px solid color-mix(in srgb,var(--fc) 55%,transparent);}.pos-ficha-titulo{font-size:13px;font-weight:600;overflow-wrap:anywhere;}.pos-ficha-cod{font-family:'Spline Sans Mono',ui-monospace,monospace;font-size:10.5px;opacity:.62;margin-top:1px;overflow-wrap:anywhere;}.pos-ficha-filas{margin-top:7px;border-top:1px solid var(--mud-palette-lines-default,#ddd);padding-top:4px;}.pos-ficha-fila{display:flex;justify-content:space-between;gap:18px;padding:2px 0;}.pos-ficha-fila + .pos-ficha-fila{border-top:1px dotted color-mix(in srgb,currentColor 18%,transparent);}.pos-ficha-et{opacity:.66;}.pos-ficha-val{font-weight:600;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}.pos-ficha-total{display:flex;justify-content:space-between;gap:18px;margin-top:7px;padding:5px 8px;border-radius:6px;font-size:13px;font-weight:700;background:color-mix(in srgb,var(--fc) 13%,transparent);}.pos-plato-wrap:hover .pos-ficha-combo{display:block !important;}.pos-mesa-tile:hover + .pos-mesa-ficha{display:block !important;}.pos-tactil .mud-button-root{min-height:52px;font-size:1.05rem}.pos-tactil .mud-icon-button{padding:14px}.pos-tactil .mud-input-slot,.pos-tactil .mud-input input{font-size:1.15rem;min-height:48px}.pos-tactil .mud-chip{height:36px;font-size:.95rem}.pos-acciones{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:6px;}.pos-acciones .mud-button-root{min-height:44px;line-height:1.15;white-space:normal;}.pos-acciones .mud-button-root:disabled{opacity:.4;}@@media (max-width:640px){.pos-acciones{grid-template-columns:repeat(2,minmax(0,1fr));}}</style>
+@if (!_cargado)
+{
+    <MudText Style="opacity:.6;" data-aviso="cargando">Cargando...</MudText>
+}
+else if (_sesion is not { FLG_PERMITIDO: true })
+{
+    <MudAlert Severity="Severity.Warning" Class="mt-2" data-aviso="sin-sesion">@(_sesion?.DES_MOTIVO ?? "No se pudo validar tu sesión del POS.")</MudAlert>
+    <MudText Class="mono mt-2" Style="opacity:.6;font-size:.82rem;">Solo entra al POS el cajero programado en este momento (usuario → cargo → programación de turno → caja y zona).</MudText>
+}
+else if (!_sesion.FLG_CAJA_APERTURADA)
+{
+    @* lo primero es abrir la caja con el saldo con el que arranca; recien despues se puede vender *@
+    <MudText Typo="Typo.h5" Class="mb-2">Apertura de caja</MudText>
+    <MudPaper Elevation="0" Class="pa-4" Style="max-width:520px;border:1px solid var(--line);" data-seccion="apertura">
+        <div class="d-flex gap-1 flex-wrap mb-3">
+            <MudChip T="string" Size="Size.Small" data-apertura-local="1">Local: @_sesion.DES_SUCURSAL</MudChip>
+            <MudChip T="string" Size="Size.Small" data-apertura-fecha="1">Fecha: @PosReglas.FechaSesion(_sesion.FEC_TURNO)</MudChip>
+            <MudChip T="string" Size="Size.Small" data-apertura-turno="1">Turno: @_sesion.DES_TURNO @PosReglas.Franja(_sesion.HOR_INICIO, _sesion.HOR_FINAL)</MudChip>
+            <MudChip T="string" Size="Size.Small" data-apertura-zona="1">Zona: @_sesion.DES_ZONIFICACION</MudChip>
+            <MudChip T="string" Size="Size.Small" data-apertura-caja="1">Caja: @_sesion.DES_CAJA</MudChip>
+            <MudChip T="string" Size="Size.Small" data-apertura-serie="1">Serie: @_sesion.NUM_SERIE</MudChip>
+            <MudChip T="string" Size="Size.Small" data-apertura-cajero="1">Cajero: @_sesion.DES_NOMBRE_COMPLETO</MudChip>
+        </div>
+        <MudText Style="opacity:.75;" Class="mb-2">Antes de crear comandas abre tu caja con el saldo (efectivo) con el que arrancas. Mientras no la cierres puedes seguir vendiendo y tu turno no se cierra.</MudText>
+        <MudNumericField T="decimal" @bind-Value="_saldoApertura" Label="Saldo inicial" Variant="Variant.Outlined" Min="0" Immediate="true" Class="mb-2" data-campo="saldo-inicial" />
+        @if (_sesion.VAL_SALDO_SUGERIDO > 0)
+        {
+            <MudText Typo="Typo.caption" Class="mono" Style="opacity:.7;" data-aviso="saldo-sugerido">Saldo final de la última caja cerrada: @N2(_sesion.VAL_SALDO_SUGERIDO)</MudText>
+        }
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" FullWidth="true" Class="mt-2" Disabled="@(_abriendo || _saldoApertura < 0)" OnClick="AbrirCaja" data-accion="abrir-caja">Abrir caja con @N2(_saldoApertura)</MudButton>
+    </MudPaper>
+}
+else
+{
+    <div class="d-flex gap-1 mb-3 flex-wrap" data-pestanas="1" style="border-bottom:1px solid var(--line);padding-bottom:6px;">
+        @foreach (var t in PosReglas.Pestanas)
+        {
+            var clave = t.Clave;
+            <MudButton Variant="@(_tab == clave ? Variant.Filled : Variant.Text)" Color="Color.Primary" Size="Size.Small" OnClick="@(() => IrA(clave))" Disabled="@(!PosReglas.PestanaHabilitada(clave, _mesaSel is not null))" data-tab="@clave" aria-selected="@(_tab == clave ? "true" : "false")">@(clave == PosReglas.TabActiva && _mesaSel is not null ? _mesaSel.DES_UNIDAD_COMERCIAL : t.Texto)</MudButton>
+        }
+    </div>
+    @if (_tab == PosReglas.TabMesas)
+    {
+    <div class="d-flex align-center gap-3 mb-3 flex-wrap">
+        <MudText Typo="Typo.h5">POS Restaurante</MudText>
+        <MudChip T="string" Size="Size.Small" data-resumen="libres">@_mesas.Count(PosReglas.Libre) libres</MudChip>
+        <MudChip T="string" Size="Size.Small" data-resumen="abiertas">@_mesas.Count(m => !PosReglas.Libre(m)) con cuenta</MudChip>
+        <MudSpacer />
+        <div class="d-flex gap-1 flex-wrap" data-sesion="1">
+            <MudChip T="string" Size="Size.Small" data-sesion-local="1">Local: @_sesion!.DES_SUCURSAL</MudChip>
+            <MudChip T="string" Size="Size.Small" data-sesion-fecha="1">Fecha: @PosReglas.FechaSesion(_sesion.FEC_TURNO)</MudChip>
+            <MudChip T="string" Size="Size.Small" data-sesion-turno="1">Turno: @_sesion.DES_TURNO @PosReglas.Franja(_sesion.HOR_INICIO, _sesion.HOR_FINAL)</MudChip>
+            <MudChip T="string" Size="Size.Small" data-sesion-zona="1">Zona: @_sesion.DES_ZONIFICACION</MudChip>
+            <MudChip T="string" Size="Size.Small" data-sesion-caja="1">Caja: @_sesion.DES_CAJA</MudChip>
+            <MudChip T="string" Size="Size.Small" data-sesion-serie="1">Serie: @_sesion.NUM_SERIE</MudChip>
+            <MudChip T="string" Size="Size.Small" data-sesion-apertura="1">Caja abierta · saldo inicial @N2(_sesion.VAL_SALDO_INICIAL ?? 0)</MudChip>
+            <MudChip T="string" Size="Size.Small" data-sesion-cajero="1">Cajero: @_sesion.DES_NOMBRE_COMPLETO</MudChip>
+        </div>
+        @if (_puedeEditarPlano)
+        {
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.EditLocationAlt" Class="mr-2" OnClick="EditarPlano" data-accion="editar-plano">Editar plano</MudButton>
+        }
+        <MudButton Variant="Variant.Outlined" OnClick="CargarMesas" data-accion="actualizar">Actualizar</MudButton>
+    </div>
+    @if (_mesas.Count == 0)
+    {
+        <MudText Style="opacity:.6;" data-aviso="sin-mesas">No hay mesas en tu zona.</MudText>
+    }
+    else
+    {
+        <div class="d-flex align-center gap-2 mb-2">
+            <MudText Typo="Typo.caption" Class="mono" Style="opacity:.6;" data-zona-detalle="1">@_mesas.Select(m => m.COD_ZONIFICACION).Distinct().Count() zona(s) · @_mesas.Count unidades</MudText>
+            <MudSpacer />
+            <MudIconButton Icon="@Icons.Material.Filled.Map" Color="@(_vista == PosReglas.VistaMapa ? Color.Primary : Color.Default)" Disabled="@(!PosReglas.HayPlano(_plano))" OnClick="@(() => _vista = PosReglas.VistaMapa)" title="Mapa" data-vista="mapa" />
+            <MudIconButton Icon="@Icons.Material.Filled.ViewModule" Color="@(_vista == PosReglas.VistaLista ? Color.Primary : Color.Default)" OnClick="@(() => _vista = PosReglas.VistaLista)" title="Lista" data-vista="lista" />
+        </div>
+    }
+    @if (_mesas.Count > 0 && _vista == PosReglas.VistaMapa && PosReglas.HayPlano(_plano))
+    {
+        <div class="d-flex align-start gap-3" data-fila-plano="1">
+        <div style="flex:1 1 0;min-width:0;">
+        <div style="@PosReglas.EstiloContenedorPlano(_plano)" data-plano="@_plano!.COD_ZONIFICACION" data-plano-ajustar="1" data-ratio="@PosReglas.RatioPlano(_plano)">
+            <img src="@PlanoSrc" alt="" style="width:100%;height:100%;object-fit:fill;display:block;border:1px solid var(--line);box-sizing:border-box;" />
+            @foreach (var m in _mesas.Where(PosReglas.Ubicada))
+            {
+                var mesa = m;
+                <div class="pos-mesa-tile" data-mesa="@mesa.NUM_UNIDAD_COMERCIAL" data-estado="@mesa.COD_ESTADO_ALIAS" data-en-plano="1" @onclick="@(() => Abrir(mesa))" title="@($"{mesa.DES_UNIDAD_COMERCIAL} · {mesa.DES_ESTADO}")"
+                     style="@($"position:absolute;{PosReglas.EstiloEnPlano(mesa, _plano)}box-sizing:border-box;cursor:pointer;border:2px solid {(string.IsNullOrEmpty(mesa.DES_BACKCOLOR) ? "#16a34a" : mesa.DES_BACKCOLOR)};{(PosReglas.FondoMesa(mesa) is null ? "background:" + (PosReglas.Libre(mesa) ? "rgba(255,255,255,.55)" : "rgba(37,99,235,.35)") + ";" : PosReglas.ColoresMesa(mesa))}overflow:hidden;container-type:size;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;")">
+                    @{ var ico = PosReglas.IconoTipo(_iconosTipo, mesa); var tm = PosReglas.TamanosEnPlano(mesa, ico is not null, !PosReglas.Libre(mesa)); }
+                    @if (ico is not null) { <img src="@ico" alt="" class="pos-tipo-ico" data-icono-tipo="@mesa.COD_TIPO_UNIDAD_COMERCIAL" style="@($"height:{PosReglas.Cqh(tm.Icono)};max-width:90cqw;object-fit:contain;pointer-events:none;flex:none;")" /> }
+                    <b data-nombre-mesa="1" style="@($"font-size:{PosReglas.Cqh(tm.Nombre)};line-height:1.1;max-width:96cqw;text-align:center;overflow-wrap:normal;word-break:keep-all;")">@mesa.DES_UNIDAD_COMERCIAL</b>
+                    @if (mesa.FLG_DELIVERY_APP) { <MudIcon Icon="@Icons.Material.Filled.PhoneIphone" Style="@($"font-size:{PosReglas.Cqh(0.16)};")" data-app="1" /> }
+                    @if (!PosReglas.Libre(mesa)) { <span class="mono" style="@($"font-size:{PosReglas.Cqh(tm.Total)};line-height:1;")">@N2(mesa.VAL_TOTAL)</span> }
+                </div>
+                @if (!PosReglas.Libre(mesa)) { @FichaMesa(mesa, PosReglas.PosicionFicha(PosReglas.EstiloEnPlano(mesa, _plano))) }
+            }
+        </div>
+        </div>
+        @if (_mesas.Any(m => !PosReglas.Ubicada(m)))
+        {
+            @* las unidades sin ubicacion van a la derecha del plano *@
+            <div style="flex:0 0 190px;" data-col-sin-ubicar="1">
+                <MudText Typo="Typo.caption" Class="mono mb-1" Style="opacity:.6;display:block;" data-aviso="sin-ubicar">Sin ubicar en el plano</MudText>
+                @* agrupadas por zona: el nombre de la zona va arriba de sus unidades *@
+                @foreach (var g in PosReglas.SinUbicarPorZona(_mesas))
+                {
+                    <div class="mb-3" data-grupo-zona="@g.Zona">
+                        <div class="pos-ficha-tipo" style="display:inline-block;margin-bottom:6px;--fc:var(--mud-palette-primary);" data-zona-titulo="@g.Zona">@g.Nombre</div>
+                        <div style="display:flex;flex-direction:column;gap:10px;">
+                            @foreach (var m in g.Mesas) { <text>@TarjetaMesa(m)</text> }
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+        </div>
+    }
+    else if (_mesas.Count > 0)
+    {
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;" data-lista="mesas">
+            @foreach (var m in _mesas) { <text>@TarjetaMesa(m)</text> }
+        </div>
+    }
+    }
+    else if (_tab == PosReglas.TabActiva && _mesaSel is null)
+    {
+        <MudText Style="opacity:.6;" data-aviso="sin-mesa-activa">Elige una mesa en la pestaña Mesas para ver su cuenta.</MudText>
+    }
+    else if (_tab == PosReglas.TabActiva)
+    {
+    <div class="d-flex align-center gap-3 mb-3 flex-wrap">
+        <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack" OnClick="Volver" data-accion="volver">Mesas</MudButton>
+        <style>@((MarkupString)PosReglas.CssDiapositivas())</style>
+        @if (PosReglas.IconoTipo(_iconosTipo, _mesaSel!) is { } icoCuenta) { <img src="@icoCuenta" alt="" data-icono-titulo="@_mesaSel!.COD_TIPO_UNIDAD_COMERCIAL" style="height:2rem;width:auto;max-width:3rem;object-fit:contain;" /> }
+        <MudText Typo="Typo.h5" data-titulo="mesa">@_mesaSel!.DES_UNIDAD_COMERCIAL</MudText>
+        <MudChip T="string" Size="Size.Small" data-estado-mesa="@(_cuenta?.Cabecera.NUM_PEDIDO_COMERCIAL is null ? "libre" : "abierta")">@(_cuenta?.Cabecera.NUM_PEDIDO_COMERCIAL is null ? "Sin cuenta: se abre al grabar o enviar la primera comanda" : $"Cuenta {_cuenta.Cabecera.NUM_PEDIDO_COMERCIAL}")</MudChip>
+    </div>
+    <MudGrid Spacing="3">
+        <MudItem xs="12" md="5">
+    <div class="d-flex gap-1 mb-3" data-subpestanas="1">
+        @foreach (var st in PosReglas.SubPestanas)
+        {
+            var sc = st.Clave;
+            <MudButton Variant="@(_sub == sc ? Variant.Outlined : Variant.Text)" Color="Color.Primary" Size="Size.Small" OnClick="@(() => IrASub(sc))" Disabled="@(sc == PosReglas.SubPago && !_cobro.PagoHabilitado)" data-subtab-mesa="@sc" aria-selected="@(_sub == sc ? "true" : "false")">@st.Texto</MudButton>
+        }
+    </div>
+    @if (_sub == PosReglas.SubCliente)
+    {
+        <PosClientePanel Estado="_cobro" Total="@(_total + _cobro.Propina)" Serie="@_sesion?.NUM_SERIE" OnCambio="@(() => { StateHasChanged(); return Task.CompletedTask; })" OnIrAPago="@(() => { _cobro.PagoHabilitado = true; _sub = PosReglas.SubPago; return Task.CompletedTask; })" />
+    }
+    else if (_sub == PosReglas.SubPago)
+    {
+        @if (!PosReglas.PuedeCobrar(_cuenta, _pendientes) && _cobro.Cobrado is null)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" data-aviso="sin-cobro">@(PosReglas.PedidosSinServir(_cuenta) > 0 && !_pendientes.Any() ? $"No se puede cobrar ni facturar todavía: hay {PosReglas.PedidosSinServir(_cuenta)} pedido(s) sin servir. Solo se cobra cuando todos están servidos o anulados." : "No hay una cuenta para cobrar: envía la comanda o termina de cargar los pendientes.")</MudAlert>
+        }
+        else
+        {
+            <PosCobroPanel Estado="_cobro" SinPropina="_mesaSel!.FLG_DELIVERY_APP" Unidad="_mesaSel!.NUM_UNIDAD_COMERCIAL" Mesa="@(_mesaSel!.DES_UNIDAD_COMERCIAL ?? "")" Total="_total" OnCobrado="CobroTerminado" OnReabierta="CobroReabierto" OnCancelar="@(() => { _sub = PosReglas.SubComandas; return Task.CompletedTask; })" OnIrACliente="@(() => { _sub = PosReglas.SubCliente; return Task.CompletedTask; })" />
+        }
+    }
+    else
+    {
+            @* arrastrar un plato de la carta y soltarlo en cualquier parte de la comanda o de la cuenta lo agrega a la comanda (cantidad 1; otro igual suma 1) *@
+            <div @ondragover="@(() => { })" @ondragover:preventDefault="true" @ondrop="SoltarPlato" data-zona-comanda="1" data-destino="@(_platoArrastrado is not null ? "1" : "0")" style="@(_platoArrastrado is not null ? "outline:3px dashed var(--mud-palette-primary);outline-offset:2px;border-radius:6px;" : "")">
+            <MudPaper Elevation="0" Class="pa-3 mb-3" Style="border:1px solid var(--line);" data-seccion="pendientes">
+                <MudText Typo="Typo.subtitle1" data-titulo="nueva-comanda"><b>@(PosReglas.SiguienteComanda(_cuenta) > 1 ? "Nueva comanda" : "Comanda") N.º @PosReglas.SiguienteComanda(_cuenta)</b>@if (NombreMozo is { } nm) { <span class="mono" style="opacity:.8;font-weight:400;" data-mozo-comanda="1"> · Mozo: @nm</span> }</MudText>
+                @if (_pendientes.Count == 0)
+                {
+                    <MudText Style="opacity:.6;" data-aviso="sin-pendientes">@(PosReglas.SiguienteComanda(_cuenta) > 1 ? "La cuenta ya tiene comandas enviadas: toca un plato para agregar una nueva." : "Toca un plato de la carta para agregarlo.")</MudText>
+                }
+                @foreach (var l in _pendientes)
+                {
+                    var linea = l;
+                    <div class="mb-2 pb-2" style="border-bottom:1px dashed var(--line);" data-pendiente="@linea.COD_PRODUCTO">
+                        <div class="d-flex align-center gap-1">
+                            <MudText Style="flex:1;">@linea.DES_PRODUCTO</MudText>
+                            <MudIconButton Icon="@Icons.Material.Filled.Remove" Size="Size.Small" OnClick="@(() => Cambiar(linea, -1))" data-accion="menos" />
+                            <span class="mono" data-cantidad="@linea.COD_PRODUCTO">@linea.Cantidad.ToString("0.##", CultureInfo.InvariantCulture)</span>
+                            <MudIconButton Icon="@Icons.Material.Filled.Add" Size="Size.Small" OnClick="@(() => Cambiar(linea, 1))" data-accion="mas" />
+                            <span class="mono" style="min-width:70px;text-align:right;">@N2(linea.Importe)</span>
+                        </div>
+                        @{ var opsLinea = PosReglas.OpcionesDe(_mods, linea.COD_PRODUCTO); }
+                        @if (opsLinea.Count > 0)
+                        {
+                            var faltan = PosReglas.Faltantes(opsLinea, linea.Opciones);
+                            <div class="d-flex align-center gap-2 mt-1 flex-wrap" data-opciones="@linea.COD_PRODUCTO">
+                                <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Tune" OnClick="@(() => ElegirOpciones(linea))" data-accion="opciones-linea">Opciones</MudButton>
+                                <span class="mono" style="font-size:.8rem;opacity:.85;" data-texto-opciones="@linea.COD_PRODUCTO">@PosReglas.TextoOpciones(opsLinea, linea.Opciones)</span>
+                                @if (faltan.Count > 0) { <span style="color:var(--mud-palette-error);font-size:.8rem;" data-falta-opciones="@linea.COD_PRODUCTO">Falta elegir: @string.Join(", ", faltan)</span> }
+                            </div>
+                        }
+                        <div class="d-flex flex-wrap gap-2 mt-1" data-fila-campos="1">
+                        @foreach (var op in PosReglas.OpcionesCambio(_cambiosCombo, linea.COD_PRODUCTO))
+                        {
+                            var o = op;
+                            <div style="flex:1 1 220px;min-width:0;" data-celda="cambio"><MudSelect T="string" Label="@($"Cambiar {o.Descripcion} por")" Value="@(linea.Cambios.GetValueOrDefault(o.Comp) ?? "")" ValueChanged="@(v => ElegirCambio(linea, o.Comp, v))" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-0" data-cambio="@o.Comp">
+                                <MudSelectItem T="string" Value="@("")">@o.Descripcion (sin cambio)</MudSelectItem>
+                                @foreach (var a in o.Alternos) { <MudSelectItem T="string" Value="@a.Cod">@a.Des</MudSelectItem> }
+                            </MudSelect></div>
+                        }
+                        <div style="flex:1 1 220px;min-width:0;" data-celda="observacion">
+                        <MudTextField T="string" @bind-Value="linea.Observacion" Immediate="true" Label="Observaciones de preparación" Variant="Variant.Outlined" Margin="Margin.Dense" Lines="1" MaxLength="500" Class="mt-0" data-campo="observacion" />
+                        </div>
+                        </div>
+                        @if (_obsRapidas.Count > 0)
+                        {
+                            <div class="d-flex flex-wrap gap-1 mt-1" data-obs-rapidas="1">
+                                @foreach (var ob in _obsRapidas) { var rapida = ob; <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => linea.Observacion = PosReglas.AgregarObservacion(linea.Observacion, rapida.DES_OBSERVACION))" data-obs-rapida="@rapida.NUM_OBSERVACION">@rapida.DES_OBSERVACION</MudChip> }
+                            </div>
+                        }
+                    </div>
+                }
+                @* cabecera de la comanda: comanda / mozo y personas en la misma linea; se puede ocultar (queda un resumen de una linea) *@
+                <div class="mb-2" data-cabecera="1">
+                    <div class="d-flex align-center gap-2 flex-wrap" data-personas="1">
+                        <MudText Typo="Typo.caption" Class="mono" Style="opacity:.6;">COMANDA N.º @PosReglas.SiguienteComanda(_cuenta) · MOZO</MudText>
+                        <span class="d-inline-flex align-center gap-1" style="margin-left:auto;">
+                            <MudText Typo="Typo.caption" Class="mono" Style="opacity:.6;">PERSONAS</MudText>
+                            <MudIconButton Icon="@Icons.Material.Filled.Remove" Size="Size.Small" Disabled="@(_personas <= 1 || _enviando)" OnClick="@(() => CambiarPersonas(-1))" data-accion="personas-menos" />
+                            <MudText Class="mono" data-valor-personas="1" Style="min-width:24px;text-align:center;"><b>@_personas</b></MudText>
+                            <MudIconButton Icon="@Icons.Material.Filled.Add" Size="Size.Small" Disabled="@(_personas >= 99 || _enviando)" OnClick="@(() => CambiarPersonas(1))" data-accion="personas-mas" />
+                        </span>
+                        <MudButton Variant="Variant.Text" Size="Size.Small" Style="@EstilosBoton.CancelarPlano" EndIcon="@(_cabOculta ? Icons.Material.Filled.ExpandMore : Icons.Material.Filled.ExpandLess)" OnClick="AlternarCabecera" data-accion="cabecera-alternar" aria-expanded="@(_cabOculta ? "false" : "true")">@(_cabOculta ? "Mostrar datos" : "Ocultar datos")</MudButton>
+                    </div>
+                    @if (_cabOculta)
+                    {
+                        <div style="font-size:.8rem;background:var(--paper-2,rgba(0,0,0,.05));border-radius:6px;padding:4px 10px;" data-cabecera-resumen="1">Mozo: <b>@(NombreMozo ?? "sin elegir")</b> · <b>@_personas</b> @(_personas == 1 ? "persona" : "personas")</div>
+                    }
+                    else
+                    {
+                        <div data-mozo-selector="1">
+                            <div class="d-flex gap-1" style="@($"flex-wrap:nowrap;overflow:hidden;padding-bottom:4px;container-type:inline-size;")" data-mozos-linea="1">
+                                @foreach (var mz in _mozos)
+                                {
+                                    var mozo = mz;
+                                    <MudButton Variant="@(_mozo == mozo.COD_ENTIDAD ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" Size="Size.Small" OnClick="@(() => _mozo = mozo.COD_ENTIDAD)" data-mozo="@mozo.COD_ENTIDAD.ToString(CultureInfo.InvariantCulture)" Style="@EstiloMozoUnaLinea">@mozo.DES_NOMBRE_COMPLETO</MudButton>
+                                }
+                                @if (_mozos.Count == 0) { <MudText Typo="Typo.caption" Style="opacity:.6;" data-aviso="sin-mozos">No hay mozos programados en este local y turno.</MudText> }
+                            </div>
+                        </div>
+                    }
+                    @if (_mozos.Count > 0 && _mozo is null && _pendientes.Count > 0) { <MudText Typo="Typo.caption" Color="Color.Error" data-aviso="elige-mozo">Elige el mozo para enviar la comanda.</MudText> }
+                </div>
+                <div data-seccion="totales" class="mt-2">
+                    @if (_cuenta is { Cabecera.VAL_DESCUENTOS: > 0 } cd)
+                    {
+                        <div class="d-flex justify-space-between mt-2" data-subtotal="1"><MudText Style="opacity:.75;">Subtotal</MudText><MudText Class="mono" Style="opacity:.75;">@N2(cd.Cabecera.VAL_SUBTOTAL)</MudText></div>
+                        <div class="d-flex justify-space-between" data-descuentos="1"><MudText Style="color:var(--mud-palette-success);">Descuentos@(string.IsNullOrEmpty(cd.Cabecera.DES_DESCUENTO_CUENTA) ? "" : " · cuenta " + cd.Cabecera.DES_DESCUENTO_CUENTA)</MudText><MudText Class="mono" Style="color:var(--mud-palette-success);">-@N2(cd.Cabecera.VAL_DESCUENTOS)</MudText></div>
+                    }
+                    @if (_cuenta?.Cabecera.NUM_PEDIDO_COMERCIAL is not null && _cuenta.Lineas.Any(PosReglas.PuedeDescontar))
+                    {
+                        <MudButton Variant="Variant.Text" Size="Size.Small" StartIcon="@Icons.Material.Filled.Percent" Class="mt-1" OnClick="DescuentoCuenta" data-accion="descuento-cuenta">Descuento a la cuenta</MudButton>
+                    }
+                    @if (_mesaSel?.FLG_DELIVERY_APP == true && _cuenta?.Cabecera.NUM_PEDIDO_COMERCIAL is not null)
+                    {
+                        <MudText Typo="Typo.caption" Class="mt-2" Style="opacity:.7;display:block;" data-delivery-app="1">Pedido de aplicación de delivery: sin propina ni costo de delivery (lo cobra la aplicación).</MudText>
+                    }
+                    @if (_mesaSel?.COD_TIPO_OPERACION == "DLVRY" && _mesaSel?.FLG_DELIVERY_APP != true && _cuenta?.Cabecera.NUM_PEDIDO_COMERCIAL is not null)
+                    {
+                        <div class="d-flex align-center gap-2 mt-2" data-delivery="1">
+                            <input type="number" step="0.1" min="0" placeholder="Distancia (km)" value="@_kmDelivery" @onchange="@(e => _kmDelivery = e.Value?.ToString() ?? "")" data-campo="km-delivery" style="width:140px;font-size:.9rem;padding:4px 6px;border:1px solid var(--line);border-radius:3px;background:var(--paper);color:inherit;" />
+                            <MudButton Variant="Variant.Outlined" Size="Size.Small" Style="@EstilosBoton.Contorno" StartIcon="@Icons.Material.Filled.TwoWheeler" Disabled="@_enviando" OnClick="AplicarDelivery" data-accion="aplicar-delivery">Costo de delivery</MudButton>
+                            <MudButton Variant="Variant.Filled" Size="Size.Small" Style="@EstilosBoton.Confirmar" StartIcon="@Icons.Material.Filled.PinDrop" Disabled="@_enviando" OnClick="UbicarEntrega" data-accion="ubicar-entrega">Ubicar entrega en el mapa</MudButton>
+                        </div>
+                        @if (_entrega?.NUM_LATITUD_ENTREGA is not null)
+                        {
+                            <MudText Typo="Typo.caption" Class="mt-1" Style="display:block;" data-entrega="1">📍 @(string.IsNullOrWhiteSpace(_entrega.DES_DIRECCION_ENTREGA) ? $"{_entrega.NUM_LATITUD_ENTREGA:0.0000}, {_entrega.NUM_LONGITUD_ENTREGA:0.0000}" : _entrega.DES_DIRECCION_ENTREGA)@(_entrega.NUM_DISTANCIA_KM is { } kmE ? $" · {kmE.ToString("0.##", CultureInfo.InvariantCulture)} km" : "")</MudText>
+                        }
+                    }
+                    <PosPorConsumoCasilla Estado="_cobro" OnCambio="@(() => { StateHasChanged(); return Task.CompletedTask; })" />
+                    <div class="d-flex align-baseline justify-space-between gap-2 flex-wrap mt-2" data-totales-linea="1">
+                        <MudText>Total (IGV incluido)</MudText>
+                        <MudText Class="mono" Style="opacity:.7;font-size:.85rem;" data-igv="1">IGV incluido @N2(PosReglas.IgvIncluido(_total))</MudText>
+                        <MudText Class="mono" data-total-cuenta="1"><b>@N2(_total)</b></MudText>
+                    </div>
+                    @* las acciones de la cuenta en una sola fila (dos columnas en pantalla angosta) *@
+                    <div class="pos-acciones mt-2" data-acciones="1">
+                        @if (PosReglas.PendientesDeEnviar(_cuenta) > 0)
+                        {
+                            <MudButton Variant="Variant.Filled" Size="Size.Small" Style="@EstilosBoton.Confirmar" StartIcon="@Icons.Material.Filled.Outbox" Disabled="@_enviando" OnClick="EnviarPendientes" data-accion="enviar-pendientes">Enviar pendientes (@PosReglas.PendientesDeEnviar(_cuenta))</MudButton>
+                        }
+                        <MudButton Variant="Variant.Filled" Size="Size.Small" Style="@EstilosBoton.Contraste" StartIcon="@Icons.Material.Filled.RestaurantMenu" Disabled="@(_pendientes.Count == 0 || _enviando || !PosReglas.PendientesCompletos(_pendientes, _mods) || (_mozos.Count > 0 && _mozo is null))" OnClick="Enviar" data-accion="enviar-comanda">Enviar comanda N.º @PosReglas.SiguienteComanda(_cuenta) (@_pendientes.Sum(x => x.Cantidad).ToString("0.##", CultureInfo.InvariantCulture))</MudButton>
+                        <MudButton Variant="Variant.Filled" Size="Size.Small" Style="@EstilosBoton.Cobrar" StartIcon="@Icons.Material.Filled.Payments" Disabled="@(!PosReglas.PuedeCobrar(_cuenta, _pendientes))" OnClick="Cobrar" title="@(PosReglas.PedidosSinServir(_cuenta) > 0 ? "Hay pedidos sin servir" : "")" data-accion="cobrar-cuenta">Cobrar @N2(_total)</MudButton>
+                        @if (_cuenta?.Cabecera.NUM_PEDIDO_COMERCIAL is not null && _pendientes.Count == 0 && PosReglas.LineasMovibles(_cuenta).Count > 0)
+                        {
+                            <MudButton Variant="Variant.Filled" Size="Size.Small" Style="@EstilosBoton.Dividir" StartIcon="@Icons.Material.Filled.CallSplit" OnClick="@(() => MoverCuenta(false))" data-accion="dividir-cuenta">Dividir cuenta</MudButton>
+                            <MudButton Variant="Variant.Filled" Size="Size.Small" Style="@EstilosBoton.Unir" StartIcon="@Icons.Material.Filled.CallMerge" OnClick="@(() => MoverCuenta(true))" data-accion="unir-cuenta">Unir cuenta</MudButton>
+                        }
+                    </div>
+                    @if (_pendientes.Count > 0 && _cuenta?.Cabecera.NUM_PEDIDO_COMERCIAL is not null) { <MudText Typo="Typo.caption" Class="mt-1" Style="opacity:.7;" data-aviso="cobrar-pendientes">Envía la comanda antes de cobrar.</MudText> }
+                </div>
+            </MudPaper>
+
+            <MudPaper Elevation="0" Class="pa-3" Style="border:1px solid var(--line);" data-seccion="cuenta">
+                <MudText Typo="Typo.subtitle1"><b>Cuenta</b><span class="mono" style="opacity:.8;font-weight:400;" data-cliente-cuenta="1"> · Cliente: @NombreClienteCuenta</span></MudText>
+                <GridTabla T="PosCuentaLinea" Items="_cuenta?.Lineas ?? new()" Columnas="_columnas" Clave="pos-cuenta" RowClassFunc="@((l, i) => PosReglas.EstiloLinea(l).Length > 0 ? "pos-cuenta-estado" : "")" RowStyleFunc="@((l, i) => PosReglas.EstiloLinea(l))" Altura="280px" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica" TextoVacio="Aún no se envió ninguna comanda.">
+                    <Acciones>
+                        @{ var sal = PosReglas.PasoSalon(context.COD_ESTADO_ALIAS); }
+                        @if (sal is { } paso)
+                        {
+                            var ls = context;
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Success" OnClick="@(() => Servir(ls, paso.Destino))" data-accion="@(paso.Destino == "SER" ? "servida" : "reenviar")">@paso.Texto</MudButton>
+                        }
+                        @if (PosReglas.PuedeCambiar(context, _cambiosCombo))
+                        {
+                            var lc = context;
+                            <MudIconButton Icon="@Icons.Material.Filled.SwapHoriz" Size="Size.Small" Color="Color.Primary" title="Cambiar componentes del combo" OnClick="@(() => CambiarCombo(lc))" data-accion="cambiar-combo" />
+                        }
+                        @if (PosReglas.PuedeOpciones(context, PosReglas.OpcionesDe(_mods, context.COD_PRODUCTO).Count > 0))
+                        {
+                            var lo = context;
+                            <MudIconButton Icon="@Icons.Material.Filled.Tune" Size="Size.Small" Color="Color.Primary" title="Opciones y adicionales" OnClick="@(() => OpcionesRegistrada(lo))" data-accion="opciones-registrada" />
+                        }
+                        @if (PosReglas.PuedeDescontar(context))
+                        {
+                            var ld = context;
+                            <MudIconButton Icon="@Icons.Material.Filled.Percent" Size="Size.Small" Color="Color.Primary" title="Descuento a la línea" OnClick="@(() => Descuento(ld))" data-accion="descuento-linea" />
+                        }
+                        @if (PosReglas.PuedeAnular(context))
+                        {
+                            var l = context;
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" title="Anular la línea" OnClick="@(() => Anular(l))" data-accion="anular-linea" />
+                        }
+                        @if (PosReglas.PuedeRestaurar(context))
+                        {
+                            var lr = context;
+                            <MudIconButton Icon="@Icons.Material.Filled.Restore" Size="Size.Small" Color="Color.Success" title="Restaurar la línea anulada (vuelve a pendiente)" OnClick="@(() => Restaurar(lr))" data-accion="restaurar-linea" />
+                        }
+                    </Acciones>
+                </GridTabla>
+            </MudPaper>
+            </div>
+    }
+        </MudItem>
+        <MudItem xs="12" md="7" data-carta-siempre="1">
+            <MudPaper Elevation="0" Class="pa-3" Style="border:1px solid var(--line);" data-seccion="carta">
+                <div class="d-flex align-center gap-2 mb-2 flex-wrap">
+                    <MudText Typo="Typo.subtitle1"><b>Carta</b></MudText>
+                    <MudTextField T="string" @bind-Value="_texto" Immediate="true" Placeholder="Buscar plato..." Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-0" data-campo="buscar" />
+                    <MudTextField T="string" @bind-Value="_codigoLeido" Immediate="false" Label="Leer código (barras / RFID)" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-0" Style="min-width:230px;max-width:300px;" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.QrCodeScanner" OnKeyDown="@(e => { if (e.Key == "Enter") return LeerCodigo(); return Task.CompletedTask; })" data-campo="escaner" />
+                    <MudSpacer />
+                    <MudIconButton Icon="@Icons.Material.Filled.TouchApp" Color="@(_tactil ? Color.Primary : Color.Default)" OnClick="CambiarTactil" title="Pantalla táctil" data-modo="tactil" />
+                    <MudIconButton Icon="@Icons.Material.Filled.GridView" Color="@(_modo == PosReglas.Mosaicos ? Color.Primary : Color.Default)" OnClick="@(() => CambiarModo(PosReglas.Mosaicos))" title="Mosaicos" data-modo="mosaicos" />
+                    <MudIconButton Icon="@Icons.Material.Filled.ViewCarousel" Color="@(_modo == PosReglas.Carrusel ? Color.Primary : Color.Default)" OnClick="@(() => CambiarModo(PosReglas.Carrusel))" title="Carrusel" data-modo="carrusel" />
+                </div>
+                @if (EnFamilias)
+                {
+                    <div data-nivel="familias">
+                        @if (_modo == PosReglas.Mosaicos)
+                        {
+                            <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(@(_tactil ? 230 : 170)px,1fr));gap:10px;" data-carta="mosaicos">
+                                @foreach (var t in _tiles) { <text>@TarjetaFamilia(t)</text> }
+                            </div>
+                        }
+                        else
+                        {
+                            var pf = _pagina;
+                            var tilesPagina = PosReglas.Pagina(_tiles, ref pf);
+                            _pagina = pf;
+                            <div class="d-flex align-center gap-2" data-carta="carrusel">
+                                <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Disabled="@(_pagina <= 0)" OnClick="@(() => _pagina--)" data-accion="anterior" />
+                                <div style="display:grid;grid-template-columns:repeat(@PosReglas.PorPaginaCarrusel,1fr);gap:12px;flex:1;">
+                                    @foreach (var t in tilesPagina) { <text>@TarjetaFamilia(t)</text> }
+                                </div>
+                                <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Disabled="@(_pagina >= PosReglas.Paginas(_tiles.Count) - 1)" OnClick="@(() => _pagina++)" data-accion="siguiente" />
+                            </div>
+                            <MudText Class="mono text-center mt-1" Style="opacity:.6;font-size:.8rem;" data-pie="carrusel">@(_pagina + 1) / @PosReglas.Paginas(_tiles.Count)</MudText>
+                        }
+                    </div>
+                }
+                else
+                {
+                    @* las familias siguen a la vista: se cambia de familia sin volver *@
+                    <div class="d-flex gap-2 mb-2" style="overflow-x:auto;padding:4px;" data-barra="familias">
+                        @foreach (var t in _tiles) { <div style="flex:0 0 150px;">@TarjetaFamilia(t, 64)</div> }
+                    </div>
+                    <div class="d-flex align-center gap-2 mb-2">
+                        <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack" OnClick="VolverAFamilias" data-accion="familias">Familias</MudButton>
+                        <MudText Typo="Typo.subtitle2" data-nivel="productos">@TituloNivel</MudText>
+                    </div>
+                    @if (_visibles.Count == 0)
+                    {
+                        <MudText Style="opacity:.6;" data-aviso="sin-platos">No hay platos que mostrar.</MudText>
+                    }
+                    else if (_modo == PosReglas.Mosaicos)
+                    {
+                        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(@(_tactil ? 230 : 170)px,1fr));gap:10px;" data-carta="mosaicos">
+                            @foreach (var p in _visibles) { <text>@Tarjeta(p, _tactil ? 180 : 130)</text> }
+                        </div>
+                    }
+                    else
+                    {
+                        var pagina = _pagina;
+                        var enPagina = PosReglas.Pagina(_visibles, ref pagina);
+                        _pagina = pagina;
+                        <div class="d-flex align-center gap-2" data-carta="carrusel">
+                            <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft" Disabled="@(_pagina <= 0)" OnClick="@(() => _pagina--)" data-accion="anterior" />
+                            <div style="display:grid;grid-template-columns:repeat(@PosReglas.PorPaginaCarrusel,1fr);gap:12px;flex:1;">
+                                @foreach (var p in enPagina) { <text>@Tarjeta(p, _tactil ? 240 : 200)</text> }
+                            </div>
+                            <MudIconButton Icon="@Icons.Material.Filled.ChevronRight" Disabled="@(_pagina >= PosReglas.Paginas(_visibles.Count) - 1)" OnClick="@(() => _pagina++)" data-accion="siguiente" />
+                        </div>
+                        <MudText Class="mono text-center mt-1" Style="opacity:.6;font-size:.8rem;" data-pie="carrusel">@(_pagina + 1) / @PosReglas.Paginas(_visibles.Count)</MudText>
+                    }
+                }
+            </MudPaper>
+        </MudItem>
+    </MudGrid>
+    }
+    else if (_tab == PosReglas.TabFacturacion) { <PosFacturacionPanel /> }
+    else if (_tab == PosReglas.TabCaja) { <PosCajaPanel OnCerrar="CerrarCaja" /> }
+    else if (_tab == PosReglas.TabPreparacion) { <PosPreparacionPanel /> }
+    else if (_tab == PosReglas.TabDashboard) { <PosDashboardVentas CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" /> }
+    else if (_tab == PosReglas.TabConsumo) { <KONSolutions.Web.Pages.Logistica.LogisticaConsumoDashboard CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" /> }
+    else if (_tab == PosReglas.TabPropinas) { <PosPropinas CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" /> }
+    else if (_tab == PosReglas.TabGastos) { <PosGastos CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" /> }
+    else if (_tab == PosReglas.TabCajaTurnos) { <PosCajaTurnos CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" /> }
+}
+</div>
+
+@code {
+    [Parameter] public string CodAplicacion { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+    private List<PosMesa> _mesas = new();
+    private Dictionary<string, string> _iconosTipo = new();
+    private PosPlano? _plano;
+    private string _vista = PosReglas.VistaLista;
+    private string PlanoSrc => _plano?.IMG_PLANO is { Length: > 0 } img ? $"data:image/png;base64,{Convert.ToBase64String(img)}" : "";
+
+    private RenderFragment TarjetaMesa(PosMesa mesa) => @<div style="position:relative;"><div class="pa-3 pos-mesa-tile" data-mesa="@mesa.NUM_UNIDAD_COMERCIAL" data-estado="@mesa.COD_ESTADO_ALIAS" @onclick="@(() => Abrir(mesa))"
+              style="@($"cursor:pointer;min-height:96px;border-radius:6px;box-sizing:border-box;border:2px solid {(string.IsNullOrEmpty(mesa.DES_BACKCOLOR) ? "var(--line)" : mesa.DES_BACKCOLOR)};{PosReglas.ColoresMesa(mesa)}")">
+        <MudText Typo="Typo.subtitle1" Style="color:inherit;">@if (PosReglas.IconoTipo(_iconosTipo, mesa) is { } ico) { <img src="@ico" alt="" class="pos-tipo-ico mr-1" data-icono-tipo="@mesa.COD_TIPO_UNIDAD_COMERCIAL" style="width:1.6em;height:1.6em;object-fit:contain;vertical-align:middle;" /> }<b>@mesa.DES_UNIDAD_COMERCIAL</b>@if (mesa.FLG_DELIVERY_APP) { <MudIcon Icon="@Icons.Material.Filled.PhoneIphone" Size="Size.Small" Class="ml-1" data-app="1" /> }</MudText>
+        <MudText Typo="Typo.caption" Style="color:inherit;">@mesa.DES_ESTADO</MudText>
+        @if (!PosReglas.Libre(mesa))
+        {
+            <MudText Class="mono" Style="color:inherit;" data-total="@mesa.NUM_UNIDAD_COMERCIAL">@N2(mesa.VAL_TOTAL) · @mesa.CAN_LINEAS ítems</MudText>
+            <MudText Typo="Typo.caption" Style="color:inherit;opacity:.75;">@PosReglas.TiempoAbierta(mesa.FEC_APERTURA, DateTime.Now)</MudText>
+        }
+    </div>
+    @if (!PosReglas.Libre(mesa)) { @FichaMesa(mesa, "left:0;top:100%;margin-top:4px;") }
+    </div>;
+    private PosMesa? _mesaSel;
+    private string _tab = PosReglas.TabMesas;
+    private List<PosMozo> _mozos = new();
+    private decimal? _mozo;
+    private string? NombreMozo => _mozo is { } m ? _mozos.FirstOrDefault(x => x.COD_ENTIDAD == m)?.DES_NOMBRE_COMPLETO : null;
+    private string _sub = PosReglas.SubComandas;
+    private readonly PosCobroEstado _cobro = new();
+    private void IrASub(string sub) { if (sub == PosReglas.SubPago && !_cobro.PagoHabilitado) return; _sub = sub; }      // el Pago solo se habilita con el boton Cobrar
+    /// <summary>La ficha Mesa activa solo se habilita al elegir una unidad comercial (mesa).</summary>
+    /// <summary>"Mesa activa" solo con una unidad comercial elegida; al volver al plano de Mesas se suelta la mesa (se elige otra para volver a habilitarla).</summary>
+    private async Task IrA(string tab)
+    {
+        if (!PosReglas.PestanaHabilitada(tab, _mesaSel is not null) && tab != PosReglas.TabMesas) return;      // con una mesa abierta solo "Mesas" y la mesa; sin mesa, no hay "Mesa activa"
+        if (tab == PosReglas.TabMesas && _mesaSel is not null) { await Volver(); return; }
+        _tab = tab;
+    }
+    private PosCuenta? _cuenta;
+    private List<PosCartaItem> _carta = new();
+    private List<(string Cod, string Des)> _familias = new();
+    private readonly List<PosLineaPendiente> _pendientes = new();
+    private List<PosModificadorOpcion> _mods = new();
+    private List<PosObservacionRapida> _obsRapidas = new();
+    private string _modo = PosReglas.Mosaicos;
+    private string? _familia, _texto;
+    private int _pagina;
+    private bool _enviando, _cargado;
+    private PosSesion? _sesion;
+
+    private List<PosCartaItem> _visibles => PosReglas.Filtrar(_carta, _familia, _texto);
+    private decimal _total => PosReglas.TotalCuenta(_cuenta, _pendientes);
+    private static string N2(decimal v) => v.ToString("N2", CultureInfo.InvariantCulture);
+
+    /// <summary>El plato: su FOTO ocupa toda la figura (se acopla a su tamaño) con un degradado abajo; el nombre y el precio van encima, como en el POS de referencia.</summary>
+    private Dictionary<string, List<PosComboItem>> _combos = new();
+    private Dictionary<short, List<PosContenidoMesa>> _contenido = new();
+    private List<PosComboCambioOpcion> _cambiosCombo = new();
+
+    /// <summary>Cambia componentes de un combo ya registrado (hasta que se sirva).</summary>
+    private async Task CambiarCombo(PosCuentaLinea l)
+    {
+        if (_cuenta is null) return;
+        var dlg = await DialogService.ShowAsync<PosComboCambioDialog>("Cambiar combo", new DialogParameters { ["Linea"] = l, ["Cabecera"] = _cuenta.Cabecera, ["Opciones"] = PosReglas.OpcionesCambio(_cambiosCombo, l.COD_PRODUCTO) }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var res = await dlg.Result;
+        if (res is { Canceled: false }) await CargarCuenta();
+    }
+    /// <summary>Ficha que aparece al pasar el mouse por una mesa con cuenta: sus platos con cantidad e importe y el total. Va como hermana de la mesa (la mesa recorta su contenido).</summary>
+    private RenderFragment FichaMesa(PosMesa mesa, string posicion) => @<div class="pos-mesa-ficha pos-ficha" data-ficha-mesa="@mesa.NUM_UNIDAD_COMERCIAL" style="@($"--fc:{(string.IsNullOrEmpty(mesa.DES_BACKCOLOR) ? "var(--mud-palette-success)" : mesa.DES_BACKCOLOR)};display:none;position:absolute;z-index:30;pointer-events:none;text-align:left;{posicion}")">
+        <div class="pos-ficha-cab"><span class="pos-ficha-tipo">@(mesa.DES_ESTADO ?? "Con cuenta")</span></div>
+        <div class="pos-ficha-titulo">@mesa.DES_UNIDAD_COMERCIAL</div>
+        <div class="pos-ficha-cod">Cuenta @mesa.NUM_PEDIDO_COMERCIAL · @PosReglas.TiempoAbierta(mesa.FEC_APERTURA, DateTime.Now)</div>
+        <div class="pos-ficha-filas">
+            @foreach (var l in _contenido.GetValueOrDefault(mesa.NUM_UNIDAD_COMERCIAL) ?? new())
+            {
+                <div class="pos-ficha-fila" data-ficha-linea="@l.NUM_SECUENCIA"><span class="pos-ficha-et">@l.CAN_PRODUCTO.ToString("0.##", CultureInfo.InvariantCulture) x @l.DES_PRODUCTO</span><span class="pos-ficha-val">@N2(l.VAL_TOTAL)</span></div>
+            }
+        </div>
+        <div class="pos-ficha-total"><span>Total</span><span class="mono" data-ficha-total="@mesa.NUM_UNIDAD_COMERCIAL">@N2(mesa.VAL_TOTAL)</span></div>
+    </div>;
+    private string? _codigoLeido;
+    private bool _tactil;
+
+    /// <summary>Lector de código de barras o RFID (funciona como teclado y termina con Enter): suma el plato reconocido a la comanda.</summary>
+    private async Task LeerCodigo()
+    {
+        var cod = _codigoLeido?.Trim(); _codigoLeido = null;
+        if (string.IsNullOrEmpty(cod) || _mesaSel is null) return;
+        var e = await Http.SafeGetAsync<PosEscaneo>($"{ApiRoutes.Comercial.Pos}/escanear?codigo={Uri.EscapeDataString(cod)}&mesa={_mesaSel.NUM_UNIDAD_COMERCIAL}");
+        var plato = e is null ? null : _carta.FirstOrDefault(c => c.COD_PRODUCTO == e.COD_PRODUCTO);
+        if (plato is null) { Snackbar.Add($"El código {cod} no corresponde a un plato de la carta.", Severity.Warning); return; }
+        await Agregar(plato); Snackbar.Add($"{plato.DES_PRODUCTO} agregado ({e!.DES_ORIGEN}).", Severity.Success);
+    }
+
+    private async Task CambiarTactil()
+    {
+        _tactil = !_tactil;
+        try { await Store.SetItemAsStringAsync(PosReglas.ClaveTactil, _tactil ? "1" : "0"); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+    }
+    private RenderFragment Tarjeta(PosCartaItem p, int alto) => @<div class="pos-plato-wrap" style="position:relative;">
+      @TarjetaPlato(p, alto)
+      @if (_combos.TryGetValue(p.COD_PRODUCTO, out var comp))
+      {
+          <div class="pos-ficha pos-ficha-combo" data-combo-ficha="@p.COD_PRODUCTO" style="--fc:var(--mud-palette-warning);display:none;position:absolute;z-index:20;left:6px;top:100%;margin-top:4px;">
+              <div class="pos-ficha-cab"><span class="pos-ficha-tipo">Combo</span></div>
+              <div class="pos-ficha-titulo">@p.DES_PRODUCTO</div>
+              <div class="pos-ficha-cod">@p.COD_PRODUCTO</div>
+              <div class="pos-ficha-filas">
+                  @foreach (var c in comp) { <div class="pos-ficha-fila" data-combo-item="@c.COD_PRODUCTO_COMBO"><span class="pos-ficha-et">@c.DES_PRODUCTO_COMBO</span><span class="pos-ficha-val">x @c.CAN_PRODUCTO_COMBO.ToString("0.##", CultureInfo.InvariantCulture)</span></div> }
+              </div>
+              <div class="pos-ficha-total"><span>Precio</span><span class="mono">@N2(p.PRE_UNITARIO)</span></div>
+          </div>
+      }
+    </div>;
+    private RenderFragment TarjetaPlato(PosCartaItem p, int alto) => @<div class="pos-zoom" data-plato="@p.COD_PRODUCTO" draggable="true" @ondragstart="@(() => _platoArrastrado = p)" @ondragend="@(() => _platoArrastrado = null)" @onclick="@(() => Agregar(p))" title="@(_combos.ContainsKey(p.COD_PRODUCTO) ? null : p.DES_PRODUCTO)"
+         style="@($"position:relative;height:{alto}px;overflow:hidden;cursor:pointer;border-radius:10px;background:linear-gradient(135deg,#64748b,#334155);")">
+        @{ var dias = Diapositivas(p.COD_PRODUCTO); }
+        @if (dias.Count == 1)
+        {
+            <img data-foto="@p.COD_PRODUCTO" src="@dias[0]" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;" />
+        }
+        else if (dias.Count > 1)
+        {
+            <div data-diapositivas="@p.COD_PRODUCTO" data-cantidad-fotos="@dias.Count" style="position:absolute;inset:0;">
+                @for (var i = 0; i < dias.Count; i++)
+                {
+                    <img data-foto="@p.COD_PRODUCTO" data-diapositiva="@i" src="@dias[i]" alt="" style="@PosReglas.EstiloDiapositiva(i, dias.Count)" />
+                }
+            </div>
+        }
+        <div style="position:absolute;inset:0;background:linear-gradient(to top,rgba(0,0,0,.72) 0%,rgba(0,0,0,.18) 55%,rgba(0,0,0,0) 100%);"></div>
+        <div style="position:absolute;left:0;right:0;bottom:0;padding:8px 10px;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.75);line-height:1.15;">
+            <div data-nombre="@p.COD_PRODUCTO" style="font-size:.95rem;font-weight:600;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;">@p.DES_PRODUCTO</div>
+            <div class="mono" style="font-size:.8rem;">@N2(p.PRE_UNITARIO)</div>
+        </div>
+    </div>;
+
+    /// <summary>La familia: mosaico de color (el de la tabla de familias) con su imagen a la derecha, el icono de carpeta, el nombre y cuantos articulos tiene.</summary>
+    private RenderFragment TarjetaFamilia(TileFamilia t, int alto = 110) => @<div class="pos-zoom" data-familia="@(t.Cod ?? "todas")" data-familia-tile="1" @onclick="@(() => AbrirFamilia(t.Cod))"
+         data-activa="@(_enProductos && t.Cod == _familia ? "1" : "0")" style="@($"position:relative;height:{alto}px;overflow:hidden;cursor:pointer;border-radius:10px;background:{t.Color};color:{t.ColorTexto};{(_enProductos && t.Cod == _familia ? "outline:3px solid var(--mud-palette-primary);outline-offset:1px;" : "")}")">
+        @if (t.Img is { } img)
+        {
+            <img data-familia-img="@(t.Cod ?? "todas")" src="@img" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;" />
+            <div style="@($"position:absolute;inset:0;background:linear-gradient(90deg,{t.Color} 0%,{t.Color} 30%,transparent 100%);")"></div>
+        }
+        <div style="position:relative;height:100%;padding:10px 12px;display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;">
+            <MudIcon Icon="@Icons.Material.Outlined.Folder" Size="Size.Small" Style="color:inherit;" />
+            <div>
+                <div data-nombre-familia="@(t.Cod ?? "todas")" style="font-size:1rem;font-weight:700;line-height:1.1;">@t.Nombre</div>
+                <div data-articulos="@(t.Cod ?? "todas")" style="font-size:.75rem;opacity:.9;">@PosReglas.Articulos(t.Articulos)</div>
+            </div>
+        </div>
+    </div>;
+
+    private class TileFamilia { public string? Cod { get; set; } public string Nombre { get; set; } = ""; public int Articulos { get; set; } public string Color { get; set; } = ""; public string ColorTexto { get; set; } = ""; public string? Img { get; set; } }
+    private List<TileFamilia> _tiles = new();
+    private bool _enProductos;
+    private bool EnFamilias => !_enProductos && string.IsNullOrWhiteSpace(_texto);
+    private string TituloNivel => !string.IsNullOrWhiteSpace(_texto) ? $"Resultados de «{_texto!.Trim()}»" : _familia is null ? "Todas" : (_familias.FirstOrDefault(f => f.Cod == _familia).Des ?? _familia);
+    private void AbrirFamilia(string? cod) { _familia = cod; _enProductos = true; _pagina = 0; }
+    private void VolverAFamilias() { _enProductos = false; _familia = null; _texto = null; _pagina = 0; }
+
+    /// <summary>Los mosaicos: "Todas" y una por familia de la carta, con la imagen y los colores de ESTANDAR.FAMILIAS_PRODUCTO.</summary>
+    private void ArmarTiles(List<PosFamiliaVista> vista)
+    {
+        var tiles = new List<TileFamilia> { new() { Cod = null, Nombre = "Todas", Articulos = _carta.Count, Color = "#334155", ColorTexto = "#ffffff" } };
+        var i = 0;
+        var origen = vista.Count > 0 ? vista : PosReglas.Familias(_carta).Select(f => new PosFamiliaVista { COD_GRUPO_PRODUCTO = _carta.FirstOrDefault(c => c.COD_FAMILIA_PRODUCTO == f.Cod)?.COD_GRUPO_PRODUCTO ?? "", COD_FAMILIA_PRODUCTO = f.Cod, DES_FAMILIA_PRODUCTO = f.Des }).ToList();
+        foreach (var f in origen)
+            tiles.Add(new TileFamilia
+            {
+                Cod = f.COD_FAMILIA_PRODUCTO, Nombre = f.DES_FAMILIA_PRODUCTO ?? f.COD_FAMILIA_PRODUCTO, Articulos = PosReglas.ContarFamilia(_carta, f.COD_GRUPO_PRODUCTO, f.COD_FAMILIA_PRODUCTO),
+                Color = PosReglas.ColorFamilia(f.DES_BACKCOLOR, i++), ColorTexto = PosReglas.TextoFamilia(f.DES_FORECOLOR),
+                Img = f.IMG_PICTURE is { Length: > 0 } b ? $"data:{PosReglas.MimeImagen(b)};base64,{Convert.ToBase64String(b)}" : null
+            });
+        _tiles = tiles;
+    }
+
+    // ── fotos de los platos: se piden a la API de a poco (solo las que se ven) y se guardan en la pagina ──
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> _fotos = new();
+    private readonly HashSet<string> _pidiendo = new();
+    private readonly SemaphoreSlim _cupo = new(4);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, List<string>> _extras = new();
+    private string? Foto(string cod) => _fotos.GetValueOrDefault(cod);
+    private List<string> Diapositivas(string cod) => Foto(cod) is { } f ? new List<string> { f }.Concat(_extras.GetValueOrDefault(cod) ?? new()).ToList() : new();
+
+    private async Task PedirFotosAsync(IEnumerable<string> codigos)
+    {
+        foreach (var cod in codigos.Where(c => !_fotos.ContainsKey(c) && _pidiendo.Add(c)).ToList())
+            _ = Task.Run(async () =>
+            {
+                await _cupo.WaitAsync();
+                try
+                {
+                    var r = await Http.GetAsync($"{ApiRoutes.Comercial.Pos}/imagen/{Uri.EscapeDataString(cod)}");
+                    _fotos[cod] = r.IsSuccessStatusCode ? $"data:{r.Content.Headers.ContentType?.MediaType ?? "image/jpeg"};base64,{Convert.ToBase64String(await r.Content.ReadAsByteArrayAsync())}" : null;
+                    // fotos adicionales del mismo plato: CODIGO-1, CODIGO-2... se muestran como diapositivas
+                    if (_fotos[cod] is not null)
+                    {
+                        var extra = new List<string>();
+                        for (var k = 1; k <= PosReglas.MaxDiapositivas - 1; k++)
+                        {
+                            var rk = await Http.GetAsync($"{ApiRoutes.Comercial.Pos}/imagen/{Uri.EscapeDataString(cod + "-" + k)}");
+                            if (!rk.IsSuccessStatusCode) break;
+                            extra.Add($"data:{rk.Content.Headers.ContentType?.MediaType ?? "image/jpeg"};base64,{Convert.ToBase64String(await rk.Content.ReadAsByteArrayAsync())}");
+                        }
+                        _extras[cod] = extra;
+                    }
+                }
+                catch { _fotos[cod] = null; }
+                finally { _cupo.Release(); }
+                await InvokeAsync(StateHasChanged);
+            });
+        await Task.CompletedTask;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_mesaSel is null || _carta.Count == 0 || EnFamilias) return;
+        var visibles = _modo == PosReglas.Carrusel ? PosReglas.Pagina(_visibles, ref _pagina) : _visibles;
+        await PedirFotosAsync(visibles.Select(x => x.COD_PRODUCTO));
+    }
+
+    private IReadOnlyList<GridColumna<PosCuentaLinea>>? _cols;
+    private IReadOnlyList<GridColumna<PosCuentaLinea>> _columnas => _cols ??= new List<GridColumna<PosCuentaLinea>>
+    {
+        new() { Titulo = "Com.", Texto = x => x.NUM_COMANDA?.ToString(), Orden = x => x.NUM_COMANDA, Alineacion = GridAlineacion.Centro, Ancho = "70px" },
+        new() { Titulo = "Producto", Texto = x => x.DES_PRODUCTO },
+        new() { Titulo = "Cant.", Texto = x => x.CAN_PRODUCTO.ToString("0.##", CultureInfo.InvariantCulture), Orden = x => x.CAN_PRODUCTO, Alineacion = GridAlineacion.Derecha, Ancho = "80px" },
+        new() { Titulo = "Preparación", Texto = x => x.DES_PREPARACION },
+        new() { Titulo = "Estado", Texto = x => x.DES_ESTADO },
+        new() { Titulo = "Dto.", Texto = x => PosReglas.TextoDescuento(x), Orden = x => x.VAL_DESCUENTO, Alineacion = GridAlineacion.Derecha },
+        new() { Titulo = "Importe", Texto = x => N2(x.VAL_TOTAL), Orden = x => x.VAL_TOTAL, Alineacion = GridAlineacion.Derecha },
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        try { _modo = PosReglas.NormalizaModo(await Store.GetItemAsStringAsync(PosReglas.ClaveModo)); } catch { _modo = PosReglas.Mosaicos; }
+        try { _tactil = await Store.GetItemAsStringAsync(PosReglas.ClaveTactil) == "1"; } catch { _tactil = false; }
+        try { _cabOculta = await Store.GetItemAsStringAsync(PosReglas.ClaveCabeceraOculta) == "1"; } catch { _cabOculta = false; }
+        _sesion = await Http.SafeGetAsync<PosSesion>($"{ApiRoutes.Comercial.Pos}/sesion");
+        _cargado = true;
+        await EvaluaPermisoPlanoAsync();
+        if (_sesion is { FLG_PERMITIDO: true, FLG_CAJA_APERTURADA: true }) await CargarMesas();
+        else if (_sesion is { FLG_PERMITIDO: true }) _saldoApertura = _sesion.VAL_SALDO_SUGERIDO;
+    }
+
+    // ───── Editar plano (solo quien puede modificar Unidades Comerciales) ─────
+    private bool _puedeEditarPlano;
+
+    private async Task EvaluaPermisoPlanoAsync()
+    {
+        try
+        {
+            if (Servicios.GetService(typeof(MenuService)) is not MenuService menu) return;
+            if (menu.BuscarCodigosPorFormulario("Comercial/ComercialUnidadesComerciales.razor") is not { } c) return;
+            await menu.AsegurarBotonesFrescosAsync(c.CodAplicacion, c.CodOpcionAplicacion);
+            _puedeEditarPlano = menu.PuedeAsync(c.CodAplicacion, c.CodOpcionAplicacion, "PUT");
+        }
+        catch { _puedeEditarPlano = false; }
+    }
+
+    /// <summary>Abre el editor del plano a pantalla completa en la zona del cajero; al cerrar vuelve al POS y recarga las mesas.</summary>
+    private async Task EditarPlano()
+    {
+        var dlg = await DialogService.ShowAsync<ComercialUnidadesComercialesPlanoDialog>("Plano de unidades comerciales",
+            new DialogParameters { ["SucursalInicial"] = _plano?.COD_SUCURSAL ?? _sesion?.COD_SUCURSAL, ["ZonificacionInicial"] = _plano?.COD_ZONIFICACION ?? _sesion?.COD_ZONIFICACION, ["Completa"] = true },
+            new DialogOptions { FullScreen = true, BackdropClick = false, CloseOnEscapeKey = false });
+        await dlg.Result;
+        await CargarMesas();
+    }
+
+    /// <summary>El cliente de la cuenta (el elegido en la sub pestana Cliente); sin cliente elegido, "Cliente varios".</summary>
+    private string NombreClienteCuenta => string.IsNullOrWhiteSpace(_cobro.Cliente?.DES_NOMBRE_COMPLETO) ? "Cliente varios" : _cobro.Cliente!.DES_NOMBRE_COMPLETO!.Trim();
+
+    /// <summary>Todos los mozos en una sola linea sin desplazar: la letra se reduce segun cuantos son y lo largo de su nombre mas largo (el ancho sale del contenedor).</summary>
+    private string EstiloMozoUnaLinea => PosReglas.EstiloMozoUnaLinea(_mozos.Count, _mozos.Select(m => m.DES_NOMBRE_COMPLETO?.Length ?? 0).DefaultIfEmpty(0).Max());
+
+    private decimal _saldoApertura;
+    private bool _abriendo;
+
+    /// <summary>Abre la caja del cajero con el saldo inicial; recien despues se muestran las mesas.</summary>
+    private async Task AbrirCaja()
+    {
+        if (_saldoApertura < 0) return;
+        _abriendo = true;
+        try
+        {
+            var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Comercial.Pos}/caja/apertura", new PosAperturaCajaDto { VAL_SALDO_INICIAL = _saldoApertura });
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosRestaurante), nameof(AbrirCaja), "No se pudo abrir la caja"); return; }
+            _sesion = (await resp.Content.ReadFromJsonAsync<ApiResponse<PosSesion>>())?.Data ?? _sesion;
+            Snackbar.Add("Caja abierta.", Severity.Success);
+            if (_sesion is { FLG_CAJA_APERTURADA: true }) await CargarMesas();
+        }
+        finally { _abriendo = false; }
+    }
+
+    /// <summary>Arqueo y cierre de la caja del cajero; al cerrarse vuelve a la pantalla de apertura (el siguiente turno sugiere el saldo final).</summary>
+    private async Task CerrarCaja()
+    {
+        var dlg = await DialogService.ShowAsync<PosCierreCajaDialog>("Cierre y arqueo de caja", new DialogParameters(), new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var res = await dlg.Result;
+        if (res is null || res.Canceled || res.Data is not PosCierreCajaResultado r) return;
+        Snackbar.Add($"Caja cerrada. {PosReglas.TextoDiferencia(r.VAL_DIFERENCIA)}.", r.VAL_DIFERENCIA == 0 ? Severity.Success : Severity.Warning);
+        _mesas = new(); _contenido = new(); _mesaSel = null; _cuenta = null; _tab = PosReglas.TabMesas;
+        _sesion = await Http.SafeGetAsync<PosSesion>($"{ApiRoutes.Comercial.Pos}/sesion");
+        if (_sesion is { FLG_PERMITIDO: true, FLG_CAJA_APERTURADA: false }) _saldoApertura = _sesion.VAL_SALDO_SUGERIDO;
+    }
+
+    private async Task CargarMesas()
+    {
+        if (_mozos.Count == 0) _mozos = await Http.SafeGetAsync<List<PosMozo>>($"{ApiRoutes.Comercial.Pos}/mozos") ?? new();       // los mozos del turno
+        _mesas = await Http.SafeGetAsync<List<PosMesa>>($"{ApiRoutes.Comercial.Pos}/mesas") ?? new();
+        _contenido = PosReglas.AgrupaContenido(await Http.SafeGetAsync<List<PosContenidoMesa>>($"{ApiRoutes.Comercial.Pos}/contenido") ?? new());
+        if (_iconosTipo.Count == 0)
+        {
+            var ic = await Http.SafeGetAsync<List<PosTipoUnidadIcono>>($"{ApiRoutes.Comercial.Pos}/tipos-unidad-iconos");
+            if (ic is not null) _iconosTipo = ic.Where(i => i.IMG_PICTURE is { Length: > 0 }).ToDictionary(i => i.COD_TIPO_UNIDAD_COMERCIAL.Trim(), i => $"data:{PosReglas.MimeImagen(i.IMG_PICTURE!)};base64,{Convert.ToBase64String(i.IMG_PICTURE!)}");
+        }
+        if (_plano is null) { _plano = await Http.SafeGetAsync<PosPlano>($"{ApiRoutes.Comercial.Pos}/plano"); _vista = PosReglas.VistaInicial(_plano, _mesas); }
+    }
+
+    private bool _abriendoMesa;
+    private async Task Abrir(PosMesa m)
+    {
+        if (_abriendoMesa) return;                                       // un segundo toque mientras carga no reinicia la carga
+        _abriendoMesa = true;
+        try { await AbrirMesa(m); }
+        finally { _abriendoMesa = false; }
+    }
+
+    private async Task AbrirMesa(PosMesa m)
+    {
+        _mesaSel = m; _tab = PosReglas.TabActiva; _sub = PosReglas.SubComandas; _cobro.Reiniciar(); _mozo = null; _personas = 1; _kmDelivery = ""; _pendientes.Clear(); _familia = null; _texto = null; _pagina = 0; _enProductos = false;
+        _carta = await Http.SafeGetAsync<List<PosCartaItem>>($"{ApiRoutes.Comercial.Pos}/carta?mesa={m.NUM_UNIDAD_COMERCIAL}") ?? new();
+        _combos = PosReglas.AgrupaCombos(await Http.SafeGetAsync<List<PosComboItem>>($"{ApiRoutes.Comercial.Pos}/combos?mesa={m.NUM_UNIDAD_COMERCIAL}") ?? new());
+        _cambiosCombo = await Http.SafeGetAsync<List<PosComboCambioOpcion>>($"{ApiRoutes.Comercial.Pos}/combo-cambios?mesa={m.NUM_UNIDAD_COMERCIAL}") ?? new();
+        _mods = await Http.SafeGetAsync<List<PosModificadorOpcion>>($"{ApiRoutes.Comercial.Pos}/modificadores?mesa={m.NUM_UNIDAD_COMERCIAL}") ?? new();
+        _obsRapidas = await Http.SafeGetAsync<List<PosObservacionRapida>>($"{ApiRoutes.Comercial.Pos}/observaciones-rapidas") ?? new();
+        _familias = PosReglas.Familias(_carta);
+        ArmarTiles(await Http.SafeGetAsync<List<PosFamiliaVista>>($"{ApiRoutes.Comercial.Pos}/familias?mesa={m.NUM_UNIDAD_COMERCIAL}") ?? new());
+        _enProductos = _familias.Count < 2;
+        if (!ReferenceEquals(_mesaSel, m)) return;                       // se volvio al plano mientras cargaba
+        await CargarCuenta();
+    }
+
+    private async Task CargarCuenta()
+    {
+        var m = _mesaSel; if (m is null) return;
+        var c = await Http.SafeGetAsync<PosCuenta>($"{ApiRoutes.Comercial.Pos}/cuenta/{m.NUM_UNIDAD_COMERCIAL}");
+        if (ReferenceEquals(_mesaSel, m)) { _cuenta = c; _mozo = PosReglas.MozoInicial(_mozos, c?.Cabecera.COD_ENTIDAD_VENDEDOR, _mozo); if (c?.Cabecera.NUM_PEDIDO_COMERCIAL is not null) _personas = Math.Max((int)c.Cabecera.CAN_PERSONAS, 1); _entrega = m.COD_TIPO_OPERACION == "DLVRY" && !m.FLG_DELIVERY_APP && c?.Cabecera.NUM_PEDIDO_COMERCIAL is not null ? await Http.SafeGetAsync<PosDeliveryUbicacion>($"{ApiRoutes.Comercial.Pos}/delivery/ubicacion/{m.NUM_UNIDAD_COMERCIAL}") : null; }                    // si ya se salio de la mesa, la respuesta se descarta
+    }
+
+    private async Task Volver() { _mesaSel = null; _cuenta = null; _tab = PosReglas.TabMesas; _sub = PosReglas.SubComandas; _cobro.Reiniciar(); await CargarMesas(); }
+
+    private async Task CambiarModo(string modo)
+    {
+        _modo = PosReglas.NormalizaModo(modo); _pagina = 0;
+        try { await Store.SetItemAsStringAsync(PosReglas.ClaveModo, _modo); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+    }
+
+    private static void ElegirCambio(PosLineaPendiente l, string comp, string? v) { if (string.IsNullOrEmpty(v)) l.Cambios.Remove(comp); else l.Cambios[comp] = v; }
+    // arrastrar y soltar un plato de la carta en la comanda: lo agrega con cantidad 1 (igual que tocarlo)
+    private PosCartaItem? _platoArrastrado;
+    private async Task SoltarPlato()
+    {
+        var p = _platoArrastrado; _platoArrastrado = null; if (p is null) return;
+        await Agregar(p);
+        // con mozo elegido, soltar el plato lo GRABA en la cuenta como pendiente de enviar (no lo manda a la estacion); sin mozo queda en la lista
+        if (_mesaSel is not null && _mozo is not null && _pendientes.Count > 0 && PosReglas.PendientesCompletos(_pendientes, _mods)) await GrabarPendientes();
+    }
+
+    /// <summary>Graba las lineas de la lista como PEN (pendientes de enviar) en la cuenta de la mesa; no se mandan a la estacion.</summary>
+    private async Task GrabarPendientes()
+    {
+        if (_mesaSel is null || _mozo is null || _pendientes.Count == 0) return;
+        _enviando = true;
+        try
+        {
+            var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Comercial.Pos}/comanda", PosReglas.ArmaComanda(_mesaSel.NUM_UNIDAD_COMERCIAL, _pendientes, _mozo, true, (short)_personas));
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosRestaurante), nameof(GrabarPendientes), "No se pudo grabar el pedido"); return; }
+            _pendientes.Clear();
+            await CargarCuenta();
+        }
+        finally { _enviando = false; }
+    }
+
+    private string _kmDelivery = "";
+    private int _personas = 1;
+    private bool _cabOculta;
+    /// <summary>Oculta / muestra los datos de la cabecera de la comanda (lista de mozos); queda un resumen de una linea. Se recuerda en este navegador.</summary>
+    private async Task AlternarCabecera()
+    {
+        _cabOculta = !_cabOculta;
+        try { await Store.SetItemAsStringAsync(PosReglas.ClaveCabeceraOculta, _cabOculta ? "1" : "0"); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+    }
+    /// <summary>Cantidad de personas de la mesa (minimo 1). Con la cuenta abierta se guarda enseguida; sin cuenta viaja con la primera comanda.</summary>
+    private async Task CambiarPersonas(int delta)
+    {
+        var n = Math.Clamp(_personas + delta, 1, 99); if (n == _personas) return;
+        if (_mesaSel is not null && _cuenta?.Cabecera.NUM_PEDIDO_COMERCIAL is not null)
+        {
+            _enviando = true;
+            try
+            {
+                var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/cuenta/{_mesaSel.NUM_UNIDAD_COMERCIAL}/personas", new PosPersonasDto { CAN_PERSONAS = (short)n });
+                if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosRestaurante), nameof(CambiarPersonas), "No se pudo cambiar la cantidad de personas"); return; }
+            }
+            finally { _enviando = false; }
+        }
+        _personas = n;
+    }
+    private PosDeliveryUbicacion? _entrega;
+    /// <summary>Abre el mapa para ubicar la direccion de entrega; el km se calcula desde la sucursal (recta x factor o ruta) y se aplica el costo.</summary>
+    private async Task UbicarEntrega()
+    {
+        if (_mesaSel is null) return;
+        var u = await Http.SafeGetAsync<PosDeliveryUbicacion>($"{ApiRoutes.Comercial.Pos}/delivery/ubicacion/{_mesaSel.NUM_UNIDAD_COMERCIAL}") ?? new PosDeliveryUbicacion();
+        var dlg = await DialogService.ShowAsync<PosDeliveryDialog>("Ubicación de entrega", new DialogParameters
+        {
+            ["Origen"] = new PosDeliveryDialog.OrigenInfo(u.NUM_LATITUD_ORIGEN, u.NUM_LONGITUD_ORIGEN, u.DES_SUCURSAL), ["Factor"] = u.NUM_FACTOR_RECORRIDO,
+            ["Latitud"] = u.NUM_LATITUD_ENTREGA, ["Longitud"] = u.NUM_LONGITUD_ENTREGA, ["Direccion"] = u.DES_DIRECCION_ENTREGA, ["Km"] = u.NUM_DISTANCIA_KM
+        }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = false, BackdropClick = false });
+        var res = await dlg.Result;
+        if (res is null || res.Canceled || res.Data is not PosDeliveryDialog.Resultado r) return;
+        _enviando = true;
+        try
+        {
+            var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/delivery/aplicar", new PosDeliveryAplicarDto { COD_UNIDAD_COMERCIAL = _mesaSel.NUM_UNIDAD_COMERCIAL, NUM_KM = r.Km, NUM_LATITUD = r.Lat, NUM_LONGITUD = r.Lon, DES_DIRECCION = r.Direccion });
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosRestaurante), nameof(UbicarEntrega), "No se pudo aplicar la ubicación de entrega"); return; }
+            _kmDelivery = r.Km.ToString("0.##", CultureInfo.InvariantCulture);
+            Snackbar.Add("Ubicación de entrega y costo de delivery aplicados.", Severity.Success);
+            await CargarCuenta();
+        }
+        finally { _enviando = false; }
+    }
+
+    /// <summary>Costo de delivery segun la distancia en km (tarifa por tramos): deja una linea del servicio Delivery en la cuenta; 0 la quita.</summary>
+    private async Task AplicarDelivery()
+    {
+        if (_mesaSel is null) return;
+        _enviando = true;
+        try
+        {
+            decimal? km = decimal.TryParse(_kmDelivery, System.Globalization.NumberStyles.Any, CultureInfo.InvariantCulture, out var n) ? n : null;
+            var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/delivery/aplicar", new PosDeliveryAplicarDto { COD_UNIDAD_COMERCIAL = _mesaSel.NUM_UNIDAD_COMERCIAL, NUM_KM = km });
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosRestaurante), nameof(AplicarDelivery), "No se pudo aplicar el costo de delivery"); return; }
+            Snackbar.Add(km is > 0 ? "Costo de delivery aplicado." : "Costo de delivery quitado.", Severity.Success);
+            await CargarCuenta();
+        }
+        finally { _enviando = false; }
+    }
+
+    /// <summary>Envia a la estacion todo lo grabado como pendiente en la cuenta.</summary>
+    private async Task EnviarPendientes()
+    {
+        if (_mesaSel is null) return;
+        _enviando = true;
+        try
+        {
+            var resp = await Http.PutAsync($"{ApiRoutes.Comercial.Pos}/cuenta/{_mesaSel.NUM_UNIDAD_COMERCIAL}/enviar-pendientes", null);
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosRestaurante), nameof(EnviarPendientes), "No se pudieron enviar los pendientes"); return; }
+            Snackbar.Add("Pendientes enviados a la estación.", Severity.Success);
+            await CargarCuenta();
+        }
+        finally { _enviando = false; }
+    }
+
+    private async Task Agregar(PosCartaItem p)
+    {
+        var ops = PosReglas.OpcionesDe(_mods, p.COD_PRODUCTO); var antes = _pendientes.Count;
+        PosReglas.Agregar(_pendientes, p, ops);
+        // un plato con grupos obligatorios sin valor por defecto abre sus opciones de una vez
+        if (ops.Count > 0 && _pendientes.Count > antes && !PosReglas.OpcionesCompletas(ops, _pendientes[^1].Opciones)) await ElegirOpciones(_pendientes[^1]);
+    }
+
+    private async Task ElegirOpciones(PosLineaPendiente l)
+    {
+        var ops = PosReglas.OpcionesDe(_mods, l.COD_PRODUCTO);
+        var dlg = await DialogService.ShowAsync<PosModificadoresDialog>("Opciones", new DialogParameters { ["Titulo"] = l.DES_PRODUCTO ?? l.COD_PRODUCTO, ["Opciones"] = ops, ["Seleccion"] = l.Opciones.ToList() }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var res = await dlg.Result;
+        if (res is { Canceled: false, Data: List<PosModificadorSelDto> sel }) { l.Opciones = sel; l.Recargo = PosReglas.RecargoDe(ops, sel); }
+    }
+
+    /// <summary>Cambia las opciones de una linea ya registrada (mientras no este servida ni anulada).</summary>
+    private async Task OpcionesRegistrada(PosCuentaLinea l)
+    {
+        if (_cuenta?.Cabecera.NUM_PEDIDO_COMERCIAL is not int pedido) return;
+        var ops = PosReglas.OpcionesDe(_mods, l.COD_PRODUCTO);
+        var dlg = await DialogService.ShowAsync<PosModificadoresDialog>("Opciones", new DialogParameters { ["Titulo"] = l.DES_PRODUCTO ?? l.COD_PRODUCTO, ["Opciones"] = ops, ["Seleccion"] = PosReglas.SeleccionDeJson(l.MODIFICADORES) }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var res = await dlg.Result;
+        if (res is not { Canceled: false, Data: List<PosModificadorSelDto> sel }) return;
+        var c = _cuenta.Cabecera;
+        var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/linea/modificadores", new PosLineaModificadoresDto { COD_CLASE_OPERACION = c.COD_CLASE_OPERACION ?? "PEDBN", COD_TIPO_OPERACION = c.COD_TIPO_OPERACION ?? "RESTA", NUM_PEDIDO_COMERCIAL = pedido, NUM_SECUENCIA = l.NUM_SECUENCIA, Modificadores = sel });
+        if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosRestaurante), nameof(OpcionesRegistrada), "No se pudieron cambiar las opciones"); return; }
+        await CargarCuenta();
+    }
+    private void Cambiar(PosLineaPendiente l, decimal d) => PosReglas.CambiarCantidad(_pendientes, l, d);
+
+    private async Task Enviar()
+    {
+        if (_mesaSel is null || _pendientes.Count == 0) return;
+        _enviando = true;
+        try
+        {
+            var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Comercial.Pos}/comanda", PosReglas.ArmaComanda(_mesaSel.NUM_UNIDAD_COMERCIAL, _pendientes, _mozos.Count > 0 ? _mozo : null, false, (short)_personas));
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosRestaurante), nameof(Enviar), "No se pudo enviar la comanda"); return; }
+            _pendientes.Clear();
+            Snackbar.Add("Comanda enviada.", Severity.Success);
+            await CargarCuenta();
+        }
+        finally { _enviando = false; }
+    }
+
+    /// <summary>Divide la cuenta (lineas o parte de su cantidad pasan a otra mesa) o la une a la cuenta de otra mesa.</summary>
+    private async Task MoverCuenta(bool unir)
+    {
+        if (_mesaSel is null || _cuenta is null) return;
+        var dlg = await DialogService.ShowAsync<PosCuentaMoverDialog>(unir ? "Unir cuentas" : "Dividir cuenta", new DialogParameters { ["Origen"] = _mesaSel, ["Cuenta"] = _cuenta, ["Mesas"] = _mesas, ["Unir"] = unir }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = false, BackdropClick = false });
+        var res = await dlg.Result;
+        if (res is not { Canceled: false }) return;
+        _cobro.Reiniciar();
+        if (unir) await Volver();                                    // esta mesa quedo libre: se vuelve al plano
+        else { await CargarCuenta(); _mesas = await Http.SafeGetAsync<List<PosMesa>>($"{ApiRoutes.Comercial.Pos}/mesas") ?? _mesas; }
+    }
+
+    /// <summary>Lleva al Pago de la cuenta (sub pestana Pago de la mesa activa).</summary>
+    private Task Cobrar()
+    {
+        if (_mesaSel is null || !PosReglas.PuedeCobrar(_cuenta, _pendientes)) return Task.CompletedTask;
+        _cobro.PagoHabilitado = true; _sub = PosReglas.SubPago;
+        return Task.CompletedTask;
+    }
+
+    /// <summary>"Listo" despues de cobrar: la mesa queda libre y se vuelve al plano.</summary>
+    private async Task CobroTerminado() => await Volver();
+
+    /// <summary>Se reabrio la cuenta cobrada: se limpia lo armado y se vuelve a las comandas.</summary>
+    private async Task CobroReabierto() { _cobro.Reiniciar(); _sub = PosReglas.SubComandas; await CargarCuenta(); }
+
+    private async Task Descuento(PosCuentaLinea l)
+    {
+        if (_cuenta?.Cabecera.NUM_PEDIDO_COMERCIAL is not int pedido) return;
+        var baseImp = l.VAL_BRUTO - l.VAL_DESCUENTO_PROMOCION;
+        await MostrarDescuento(pedido, l.NUM_SECUENCIA, $"{l.DES_PRODUCTO}", baseImp, l.DES_DESCUENTO_MANUAL);
+    }
+
+    /// <summary>Descuento manual a toda la cuenta.</summary>
+    private async Task DescuentoCuenta()
+    {
+        if (_cuenta?.Cabecera.NUM_PEDIDO_COMERCIAL is not int pedido) return;
+        var baseImp = _cuenta.Lineas.Where(PosReglas.PuedeDescontar).Sum(x => x.VAL_BRUTO - x.VAL_DESCUENTO_PROMOCION - x.VAL_DESCUENTO_MANUAL);
+        await MostrarDescuento(pedido, null, "toda la cuenta", baseImp, _cuenta.Cabecera.DES_DESCUENTO_CUENTA);
+    }
+
+    private async Task MostrarDescuento(int pedido, short? secuencia, string titulo, decimal baseImporte, string? existente)
+    {
+        var c = _cuenta!.Cabecera;
+        var dlg = await DialogService.ShowAsync<PosDescuentoDialog>("Descuento", new DialogParameters { ["Pedido"] = pedido, ["Secuencia"] = secuencia, ["Clase"] = c.COD_CLASE_OPERACION ?? "PEDBN", ["TipoOperacion"] = c.COD_TIPO_OPERACION ?? "RESTA",
+            ["Titulo"] = titulo, ["Base"] = baseImporte, ["Existente"] = existente }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = false, BackdropClick = false });
+        var res = await dlg.Result;
+        if (res is { Canceled: false }) await CargarCuenta();
+    }
+
+    private async Task Servir(PosCuentaLinea l, string destino)
+    {
+        if (_cuenta is null) return;
+        var dto = new PosLineaEstadoDto { COD_CLASE_OPERACION = _cuenta.Cabecera.COD_CLASE_OPERACION ?? "PEDBN", COD_TIPO_OPERACION = _cuenta.Cabecera.COD_TIPO_OPERACION ?? "RESTA", NUM_PEDIDO_COMERCIAL = _cuenta.Cabecera.NUM_PEDIDO_COMERCIAL ?? 0, NUM_SECUENCIA = l.NUM_SECUENCIA, COD_ESTADO_ALIAS = destino };
+        var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/linea/estado", dto);
+        if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosRestaurante), nameof(Servir), "No se pudo marcar la línea como servida"); return; }
+        await CargarCuenta();
+    }
+
+    /// <summary>Revierte la anulacion de una linea: vuelve a pendiente y la cuenta se recalcula.</summary>
+    private async Task Restaurar(PosCuentaLinea l)
+    {
+        if (_cuenta is null) return;
+        var dto = new PosLineaEstadoDto { COD_CLASE_OPERACION = _cuenta.Cabecera.COD_CLASE_OPERACION ?? "PEDBN", COD_TIPO_OPERACION = _cuenta.Cabecera.COD_TIPO_OPERACION ?? "RESTA", NUM_PEDIDO_COMERCIAL = _cuenta.Cabecera.NUM_PEDIDO_COMERCIAL ?? 0, NUM_SECUENCIA = l.NUM_SECUENCIA, COD_ESTADO_ALIAS = "PEN" };
+        var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/linea/estado", dto);
+        if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosRestaurante), nameof(Restaurar), "No se pudo restaurar la línea"); return; }
+        await CargarCuenta();
+    }
+
+    private async Task Anular(PosCuentaLinea l)
+    {
+        if (_cuenta is null) return;
+        var ok = await DialogService.ShowMessageBox("Anular línea", $"¿Anular {l.CAN_PRODUCTO:0.##} × {l.DES_PRODUCTO}? La línea deja de contar en la cuenta.", yesText: "Anular", cancelText: "No");
+        if (ok != true) return;
+        var dto = new PosLineaAnularDto { COD_CLASE_OPERACION = _cuenta.Cabecera.COD_CLASE_OPERACION ?? "PEDBN", COD_TIPO_OPERACION = _cuenta.Cabecera.COD_TIPO_OPERACION ?? "RESTA", NUM_PEDIDO_COMERCIAL = _cuenta.Cabecera.NUM_PEDIDO_COMERCIAL ?? 0, NUM_SECUENCIA = l.NUM_SECUENCIA };
+        var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/linea/anular", dto);
+        if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosRestaurante), nameof(Anular), "No se pudo anular la línea"); return; }
+        await CargarCuenta();
+    }
+}

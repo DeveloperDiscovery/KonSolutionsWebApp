@@ -20,7 +20,7 @@ public class RegistroCompraDocumentoTests : TestContext
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct)
         {
             var u = r.RequestUri!.PathAndQuery; Urls.Add(u);
-            object data = u.EndsWith("/registro-compras/5") ? new { NUM_REGISTRO = 5m, COD_CLASE_OPERACION = "CMPRS", COD_TIPO_OPERACION = _tipoFicha, COD_ESTADO_ALIAS_CONCILIACION = "REG", COD_MOTIVO = 1 }
+            object data = u.EndsWith("/registro-compras/5") ? new { NUM_REGISTRO = 5m, COD_CLASE_OPERACION = "CMPRS", COD_TIPO_OPERACION = _tipoFicha, COD_ESTADO_ALIAS_CONCILIACION = "REG", COD_MOTIVO = 1, COD_ESTADO_ALIAS = "ING", DES_ESTADO = "Ingresado", DES_BACKCOLOR = "#0000ff", DES_FORECOLOR = "#ffffff", COD_ESTADO_ALIAS_PAGO = "SPG", DES_ESTADO_PAGO = "Sin pagar", DES_BACKCOLOR_PAGO = "#ffcc00", DES_FORECOLOR_PAGO = "#000000" }
                 : u.Contains("/motivos/por-tipo/") ? new[] { new { COD_TIPO_MOTIVO = 32001, COD_MOTIVO = 1, DES_MOTIVO = "MOTIVO UNO" }, new { COD_TIPO_MOTIVO = 32001, COD_MOTIVO = 2, DES_MOTIVO = "MOTIVO DOS" } } : new object[0];
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { Success = true, Data = data }) });
         }
@@ -161,5 +161,19 @@ public class RegistroCompraDocumentoTests : TestContext
         Assert.True(Pos("Condici\u00f3n de pago") < Pos("Tipo de descuento") && Pos("Tipo de descuento") < Pos("Tasa de descuento"));
         Assert.True(Pos("Fecha de recepci\u00f3n") < Pos("Centro de costo solicitante"));       // en la izquierda, las fechas antes que los centros de costo
         Assert.True(Pos("Tasa de descuento") < Pos("Archivo PDF"));
+    }
+
+    [Fact]
+    public void LaCabeceraMuestraElEstadoDelTipoDeOperacionYElEstadoDePagoConSusColores()
+    {
+        var (c, _) = Dibuja("NOR", guardado: true);
+        c.WaitForState(() => c.Markup.Contains("Ingresado"), TimeSpan.FromSeconds(5));
+        var estado = c.Find("[data-estado-tipo='ING']");
+        Assert.Equal("Ingresado", estado.TextContent.Trim());
+        Assert.Contains("background-color:#0000ff", estado.GetAttribute("style"));
+        Assert.Contains("color:#ffffff", estado.GetAttribute("style"));
+        var pago = c.Find("[data-estado-pago='SPG']");
+        Assert.Equal("Pago: Sin pagar", pago.TextContent.Trim());
+        Assert.Contains("background-color:#ffcc00", pago.GetAttribute("style"));
     }
 }

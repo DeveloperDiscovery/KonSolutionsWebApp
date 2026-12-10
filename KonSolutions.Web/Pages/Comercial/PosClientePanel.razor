@@ -1,0 +1,222 @@
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Shared.Common
+@using System.Globalization
+@inject HttpClient Http
+
+@* Sub pestana Cliente de la mesa activa: comprobante (boleta o factura) y cliente. El estado se comparte con la sub pestana Pago. *@
+<div data-panel="cliente">
+    <div class="d-flex justify-space-between mb-2" style="font-size:1.1rem;"><b>Total de la cuenta</b><b class="mono" data-total-cliente="1">@N2(Total)</b></div>
+    <style>.pos-fila{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start;}.pos-fila>.mud-button-root{height:40px;min-width:64px;}.pos-fila .mud-input-control{margin-top:0;}.pos-fila .mud-input-control .mud-input-outlined{height:40px;}</style>
+            <MudText Typo="Typo.caption" Class="mono" Style="opacity:.6;">TIPO DE COMPROBANTE</MudText>
+            <div class="pos-fila mb-3" data-comprobantes="1">
+                <MudButton Variant="@(Estado.Comprobante == PosReglas.Boleta ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" OnClick="@(() => ElegirComprobante(PosReglas.Boleta))" data-comprobante="BLETA">Boleta</MudButton>
+                <MudButton Variant="@(Estado.Comprobante == PosReglas.Factura ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" OnClick="@(() => ElegirComprobante(PosReglas.Factura))" data-comprobante="FCTRA">Factura</MudButton>
+                <MudTextField T="string" Value="@SerieNumero" ReadOnly="true" Label="Serie - número" Variant="Variant.Outlined" Margin="Margin.Dense" Style="width:210px;" data-campo="serie-numero" />
+            </div>
+            <PosPorConsumoCasilla Estado="Estado" OnCambio="OnCambio" />
+            @if (Estado.Comprobante == PosReglas.Boleta)
+            {
+                <MudText Typo="Typo.caption" Class="mono" Style="opacity:.6;">LA BOLETA SALE A</MudText>
+                <div class="pos-fila mb-3" data-cliente-modos="1">
+                    <MudButton Variant="@(!Estado.ConDatos ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" OnClick="@(() => ElegirModo(false))" data-cliente-modo="varios">Cliente varios</MudButton>
+                    <MudButton Variant="@(Estado.ConDatos ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" OnClick="@(() => ElegirModo(true))" data-cliente-modo="datos">Con los datos del cliente</MudButton>
+                </div>
+            }
+            @if (Estado.Comprobante == PosReglas.Boleta && !Estado.ConDatos)
+            {
+                <MudText Typo="Typo.caption" Style="opacity:.7;" data-aviso="boleta-sin-datos">La boleta sale a Cliente varios, sin datos (hasta @N2(PosReglas.TopeBoletaSinDatos)). Si el cliente la quiere a su nombre, elige "Con los datos del cliente".</MudText>
+                @if (PosReglas.MotivoComprobante(Estado.Comprobante, Total, Estado.Cliente) is { } mv) { <MudText Typo="Typo.caption" Color="Color.Error" Class="mb-2" data-motivo-comprobante="1">@mv</MudText> }
+            }
+            else
+            {
+                <div class="mb-3 pa-2" style="border:1px solid var(--line);border-radius:6px;" data-seccion="cliente">
+                    @if (Estado.Cliente is not null)
+                    {
+                        <div class="d-flex align-center gap-2" data-cliente-elegido="@Estado.Cliente.COD_ENTIDAD">
+                            <MudIcon Icon="@Icons.Material.Filled.Person" Size="Size.Small" />
+                            <span style="flex:1;"><b>@Estado.Cliente.DES_NOMBRE_COMPLETO</b> <span class="mono" style="opacity:.7;">@Estado.Cliente.DES_TIPO_DOCUMENTO @Estado.Cliente.NUM_DOCUMENTO_IDENTIDAD</span></span>
+                            <MudButton Size="Size.Small" OnClick="@(async () => { Estado.Cliente = null; await OnCambio.InvokeAsync(); })" data-accion="quitar-cliente">Cambiar</MudButton>
+                        </div>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.caption" Style="opacity:.7;" Class="mb-1" data-aviso="cliente-busca">Escribe el DNI o RUC (se busca solo entre los clientes registrados) o parte del nombre y pulsa Buscar.</MudText>
+                        <div class="pos-fila">
+                            <MudTextField T="string" Value="_buscar" ValueChanged="CambiaBuscar" Immediate="true" Label="@(Estado.Comprobante == PosReglas.Factura ? "RUC o razón social" : "DNI o nombre")" Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="100" Style="flex:1;min-width:220px;" data-campo="cliente-buscar" />
+                            <MudButton Variant="Variant.Outlined" Disabled="@(_trabajando || (_buscar?.Trim().Length ?? 0) < 3)" OnClick="BuscarCliente" data-accion="buscar-cliente">Buscar</MudButton>
+                        </div>
+                        @foreach (var c in _resultados)
+                        {
+                            var cl = c;
+                            <div class="d-flex align-center gap-2 py-1" style="cursor:pointer;border-top:1px dotted var(--line);" @onclick="@(() => ElegirCliente(cl))" data-cliente="@cl.COD_ENTIDAD">
+                                <span style="flex:1;">@cl.DES_NOMBRE_COMPLETO</span><span class="mono" style="opacity:.7;">@cl.DES_TIPO_DOCUMENTO @cl.NUM_DOCUMENTO_IDENTIDAD</span>
+                            </div>
+                        }
+                        @if (_buscado && _resultados.Count == 0) { <MudText Typo="Typo.caption" Style="opacity:.7;" Class="mt-1" data-aviso="sin-cliente">No hay un cliente registrado con ese dato. Regístralo con su nombre:</MudText> }
+                        <MudText Typo="Typo.caption" Class="mono mt-2" Style="opacity:.6;display:block;">REGISTRAR CLIENTE NUEVO</MudText>
+                        <div class="pos-fila" data-registro="1">
+                            @foreach (var (cod, des) in new[] { ("1", "DNI"), ("2", "RUC"), ("3", "CE"), ("4", "Pasaporte") })
+                            {
+                                var tdc = cod;
+                                <MudButton Variant="@(_tipoDoc == tdc ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" OnClick="@(() => _tipoDoc = tdc)" data-tipodoc="@cod">@des</MudButton>
+                            }
+                            <MudTextField T="string" @bind-Value="_numDoc" Immediate="true" Label="N° documento" Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="15" Style="width:160px;" Error="@(PosReglas.MotivoDocumento(_tipoDoc ?? "1", _numDoc) is not null)" data-campo="cliente-doc" />
+                            <MudTextField T="string" @bind-Value="_nombre" Immediate="true" Label="Nombre o razón social" Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="200" Style="flex:1;min-width:200px;" data-campo="cliente-nombre" />
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_trabajando || !PosReglas.DocumentoClienteValido(_tipoDoc ?? "1", _numDoc, _nombre))" OnClick="RegistrarCliente" data-accion="registrar-cliente">Registrar</MudButton>
+                        </div>
+                    }
+                    @if (PosReglas.MotivoDocumento(_tipoDoc ?? "1", _numDoc) is { } md) { <MudText Typo="Typo.caption" Color="Color.Error" Class="mt-1" data-aviso="documento-invalido">@md</MudText> }
+                    @if (!string.IsNullOrEmpty(_avisoCliente)) { <MudAlert Severity="Severity.Info" Dense="true" Class="mt-1" data-aviso="cliente-existente">@_avisoCliente</MudAlert> }
+                    @if (!string.IsNullOrEmpty(_errorCliente)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mt-1" data-error="cliente">@_errorCliente</MudAlert> }
+                </div>
+                @if (PosReglas.MotivoComprobante(Estado.Comprobante, Total, Estado.Cliente) is { } mc) { <MudText Typo="Typo.caption" Color="Color.Error" Class="mb-2" data-motivo-comprobante="1">@mc</MudText> }
+            }
+    @if (Estado.Cliente is not null)
+    {
+        <div class="mb-3 pa-2" style="border:1px solid var(--line);border-radius:6px;" data-seccion="contactos">
+            <MudText Typo="Typo.caption" Class="mono" Style="opacity:.6;display:block;">CONTACTO DEL CLIENTE (para enviar el comprobante)</MudText>
+            @foreach (var ct in Estado.Contactos)
+            {
+                var c1 = ct;
+                <div class="pos-fila mt-1" data-contacto="@c1.COD_TIPO_MEDIO_CONTACTO">
+                    <MudSelect T="string" Value="@c1.COD_TIPO_MEDIO_CONTACTO" ValueChanged="@(v => CambiaTipoContacto(c1, v))" ToStringFunc="@TextoTipoContacto" Variant="Variant.Outlined" Margin="Margin.Dense" Style="width:230px;" data-campo="contacto-tipo">
+                        @foreach (var t in Estado.TiposContacto) { <MudSelectItem T="string" Value="@t.COD_TIPO_MEDIO_CONTACTO">@t.COD_TIPO_MEDIO_CONTACTO - @t.DES_TIPO_MEDIO_CONTACTO</MudSelectItem> }
+                    </MudSelect>
+                    <MudTextField T="string" Value="@c1.DAT_TIPO_MEDIO_CONTACTO" ValueChanged="@(v => CambiaDatoContacto(c1, v))" Immediate="true" Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="200" Style="flex:1;min-width:200px;" Placeholder="@(EsCorreo(c1.COD_TIPO_MEDIO_CONTACTO) ? "correo@dominio.com" : "999 999 999")" data-campo="contacto-dato" />
+                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" OnClick="@(() => QuitaContacto(c1))" data-accion="quitar-contacto" />
+                </div>
+            }
+            <div class="pos-fila mt-2">
+                <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Add" OnClick="AgregaContacto" data-accion="agregar-contacto">Agregar contacto</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(!Estado.ContactosSucios || _guardandoContactos)" OnClick="GuardarContactos" data-accion="guardar-contactos">Guardar contactos</MudButton>
+            </div>
+            @if (!string.IsNullOrEmpty(_errorContactos)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mt-1" data-error="contactos">@_errorContactos</MudAlert> }
+        </div>
+    }
+    <div class="d-flex justify-end mt-3"><MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="IrAlPago" data-accion="ir-pago">Ir al pago</MudButton></div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public PosCobroEstado Estado { get; set; } = new();
+    [Parameter] public decimal Total { get; set; }
+    [Parameter] public EventCallback OnCambio { get; set; }
+    [Parameter] public EventCallback OnIrAPago { get; set; }
+    /// <summary>Serie de la caja del cajero; el numero lo asigna el sistema al emitir.</summary>
+    [Parameter] public string? Serie { get; set; }
+    private string SerieNumero => string.IsNullOrWhiteSpace(Serie) ? "Se asigna al emitir" : $"{Serie} - se asigna al emitir";
+    private bool _guardandoContactos;
+    private string? _errorContactos;
+    private static bool EsCorreo(string? tipo) => tipo == "1";
+    private bool _trabajando;
+    private string? _buscar, _numDoc, _nombre, _errorCliente, _tipoDoc = "1";
+    private bool _buscado;
+    private List<PosCliente> _resultados = new();
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Estado.TiposContacto.Count == 0) Estado.TiposContacto.AddRange(await Http.SafeGetAsync<List<PosTipoContacto>>($"{ApiRoutes.Comercial.Pos}/tipos-contacto") ?? new());
+        var cod = Estado.Cliente?.COD_ENTIDAD;
+        if (cod is null) { Estado.ContactosDe = null; return; }
+        if (Estado.ContactosDe == cod) return;       // ya estan cargados (volver a la pestana no los pide de nuevo ni pisa lo editado)
+        Estado.ContactosDe = cod;
+        Estado.Contactos.Clear(); Estado.ContactosSucios = false; _errorContactos = null;
+        var lista = await Http.SafeGetAsync<List<PosContacto>>($"{ApiRoutes.Comercial.Pos}/clientes/{cod.Value.ToString(CultureInfo.InvariantCulture)}/contactos") ?? new();
+        Estado.Contactos.AddRange(lista);
+        PosReglas.CompletaContactos(Estado.Contactos, Estado.TiposContacto);                    // un celular y un correo vacios para llenar
+    }
+
+    /// <summary>Lo que se ve en el selector aunque la lista de tipos se haya dibujado despues que el valor: "codigo - descripcion".</summary>
+    private string? TextoTipoContacto(string? cod) => Estado.TiposContacto.FirstOrDefault(t => t.COD_TIPO_MEDIO_CONTACTO == cod) is { } t ? $"{t.COD_TIPO_MEDIO_CONTACTO} - {t.DES_TIPO_MEDIO_CONTACTO}" : cod;
+
+    private void CambiaTipoContacto(PosContacto c, string? v) { c.COD_TIPO_MEDIO_CONTACTO = v ?? c.COD_TIPO_MEDIO_CONTACTO; Estado.ContactosSucios = true; }
+    private void CambiaDatoContacto(PosContacto c, string? v) { c.DAT_TIPO_MEDIO_CONTACTO = v; Estado.ContactosSucios = true; }
+    private void QuitaContacto(PosContacto c) { Estado.Contactos.Remove(c); Estado.ContactosSucios = true; }
+    private void AgregaContacto() { Estado.Contactos.Add(new PosContacto { COD_TIPO_MEDIO_CONTACTO = Estado.TiposContacto.FirstOrDefault()?.COD_TIPO_MEDIO_CONTACTO ?? "2" }); }
+
+    /// <summary>Guarda los contactos del cliente (los vacios se descartan).</summary>
+    private async Task<bool> GuardarContactos()
+    {
+        if (Estado.Cliente is null) return true;
+        _guardandoContactos = true; _errorContactos = null;
+        try
+        {
+            var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/clientes/{Estado.Cliente.COD_ENTIDAD.ToString(CultureInfo.InvariantCulture)}/contactos", PosReglas.ArmaContactos(Estado.Contactos));
+            if (!resp.IsSuccessStatusCode)
+            {
+                ApiResponse<bool>? body = null; try { body = await resp.Content.ReadFromJsonAsync<ApiResponse<bool>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+                _errorContactos = body?.Message ?? $"No se pudieron guardar los contactos ({(int)resp.StatusCode}).";
+                return false;
+            }
+            Estado.ContactosSucios = false; return true;
+        }
+        finally { _guardandoContactos = false; }
+    }
+
+    private async Task IrAlPago()
+    {
+        if (Estado.ContactosSucios && !await GuardarContactos()) return;                 // si el contacto no es valido se avisa aqui y no se pasa
+        await OnIrAPago.InvokeAsync();
+    }
+
+    private static string N2(decimal v) => v.ToString("N2", CultureInfo.InvariantCulture);
+
+    private async Task ElegirComprobante(string c)
+    {
+        Estado.Comprobante = c; _errorCliente = null;
+        if (c == PosReglas.Factura) { Estado.ConDatos = true; if (Estado.Cliente is { COD_TIPO_DOCUMENTO_IDENTIDAD: not "2" }) Estado.Cliente = null; _tipoDoc = "2"; }      // la factura pide un cliente con RUC
+        else { _tipoDoc = "1"; if (!Estado.ConDatos) Estado.Cliente = null; }
+        await OnCambio.InvokeAsync();
+    }
+
+    /// <summary>Boleta a "Cliente varios" (sin datos) o con los datos del cliente.</summary>
+    private async Task ElegirModo(bool conDatos)
+    {
+        Estado.ConDatos = conDatos; _errorCliente = null;
+        if (!conDatos) { Estado.Cliente = null; _buscado = false; _resultados = new(); }
+        await OnCambio.InvokeAsync();
+    }
+
+    /// <summary>Un DNI (8) o RUC (11) completo se busca solo entre los clientes registrados.</summary>
+    private async Task CambiaBuscar(string? v)
+    {
+        _buscar = v;
+        var q = (v ?? "").Trim();
+        if ((q.Length == 8 || q.Length == 11) && q.All(char.IsAsciiDigit)) await BuscarCliente();
+    }
+
+    private async Task ElegirCliente(PosCliente c) { Estado.Cliente = c; _errorCliente = null; _resultados = new(); _buscado = false; await OnCambio.InvokeAsync(); }
+
+    /// <summary>Busca por documento o nombre; si lo digitado es un DNI/RUC completo y no existe, deja listo el registro con ese numero.</summary>
+    private async Task BuscarCliente()
+    {
+        _trabajando = true; _errorCliente = null;
+        try
+        {
+            var q = (_buscar ?? "").Trim();
+            _resultados = await Http.SafeGetAsync<List<PosCliente>>($"{ApiRoutes.Comercial.Pos}/clientes?buscar={Uri.EscapeDataString(q)}") ?? new();
+            if (Estado.Comprobante == PosReglas.Factura) _resultados = _resultados.Where(r => r.COD_TIPO_DOCUMENTO_IDENTIDAD == "2").ToList();
+            _buscado = true;
+            if (_resultados.FirstOrDefault(r => r.NUM_DOCUMENTO_IDENTIDAD == q) is { } exacto) { await ElegirCliente(exacto); return; }      // documento completo y registrado: se toman sus datos
+            if (_resultados.Count == 0 && PosReglas.TipoDocPorNumero(q) is { } td) { _tipoDoc = td; _numDoc = q; }
+        }
+        finally { _trabajando = false; }
+    }
+
+    private string? _avisoCliente;
+
+    private async Task RegistrarCliente()
+    {
+        _trabajando = true; _errorCliente = null; _avisoCliente = null;
+        try
+        {
+            var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Comercial.Pos}/clientes", new PosClienteGuardarDto { COD_TIPO_DOCUMENTO_IDENTIDAD = _tipoDoc ?? "1", NUM_DOCUMENTO_IDENTIDAD = (_numDoc ?? "").Trim(), DES_NOMBRE_COMPLETO = _nombre?.Trim() });
+            ApiResponse<PosCliente>? body = null;
+            try { body = await resp.Content.ReadFromJsonAsync<ApiResponse<PosCliente>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+            if (!resp.IsSuccessStatusCode || body?.Data is null) { _errorCliente = body?.Message ?? $"No se pudo registrar al cliente ({(int)resp.StatusCode})."; return; }
+            _avisoCliente = body.Data.FLG_EXISTENTE ? $"Ese documento ya estaba registrado a nombre de {body.Data.DES_NOMBRE_COMPLETO}: se eligió ese cliente (no se creó otro)." : null;
+            await ElegirCliente(body.Data); _numDoc = _nombre = null;
+        }
+        catch (Exception ex) { _errorCliente = ex.Message; }
+        finally { _trabajando = false; }
+    }
+}

@@ -1,0 +1,274 @@
+@page "/logistica/logistica-consumo-dashboard"
+@attribute [Authorize]
+@using System.Globalization
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Logistica
+@inject HttpClient Http
+@inject IJSRuntime JS
+@inject ConfigService ConfigSvc
+@inject Blazored.LocalStorage.ILocalStorageService LocalStorage
+
+@*
+    Dashboard y reporte de consumo de insumos y de productos de reventa (gaseosas, aguas...): lo que sale de almacen por el POS (salida por venta menos devolucion),
+    por dia, turno y hora, con la proyeccion de compras (stock, cobertura, reposicion y perecibilidad). Las reglas de perecibilidad se mantienen en la tercera pestana.
+*@
+<PageTitle>Dashboard de consumo · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<style>
+    .dc { --dv-line:var(--line,#dde3ea); --dv-muted:color-mix(in srgb, var(--ink,#16212e) 60%, transparent); --dv-grid:color-mix(in srgb, var(--ink,#16212e) 10%, transparent); }
+    .dc h2 { font-size:15px; margin:0; font-weight:700; }
+    .dc .hint { color:var(--dv-muted); font-size:12px; margin-top:2px; }
+    .dc-filtros { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:flex-end; margin-bottom:8px; }
+    .dc-fg { display:flex; flex-direction:column; gap:4px; min-width:0; }
+    .dc-fg > label { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--dv-muted); font-weight:600; }
+    .dc-chips { display:flex; flex-wrap:wrap; gap:6px; }
+    .dc-chip { border:1px solid var(--dv-line); background:var(--paper,#fff); color:inherit; border-radius:999px; padding:4px 12px; font:inherit; font-size:13px; cursor:pointer; }
+    .dc-chip[aria-pressed="true"] { background:#16405f; color:#fff; border-color:#16405f; font-weight:600; }
+    .dc select, .dc input[type=date], .dc input[type=number], .dc input[type=text] { font:inherit; font-size:13px; padding:5px 8px; border:1px solid var(--dv-line); border-radius:6px; background:var(--paper,#fff); color:inherit; min-width:0; }
+    .dc input[type=number] { width:70px; }
+    .dc-chk { display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; }
+    .dc-mas { all:unset; cursor:pointer; color:#2a6f9e; font-size:13px; font-weight:600; }
+    .dc-tabs { display:flex; gap:4px; border-bottom:1px solid var(--dv-line); margin:10px 0 12px; flex-wrap:wrap; }
+    .dc-tab { border:0; background:transparent; color:inherit; font:inherit; font-size:14px; padding:8px 16px; cursor:pointer; border-bottom:3px solid transparent; }
+    .dc-tab[aria-selected="true"] { border-bottom-color:#16405f; font-weight:700; }
+    .dc-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; margin-bottom:12px; }
+    .dc-kpi, .dc-p { background:var(--paper,#fff); border:1px solid var(--dv-line); border-radius:10px; padding:14px 16px; min-width:0; }
+    .dc-kpi .l { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--dv-muted); font-weight:600; }
+    .dc-kpi .v { font-size:26px; font-weight:700; margin:4px 0 2px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .dc-kpi .d { font-size:12px; color:var(--dv-muted); }
+    .dc-up { color:#1f8a4c; font-weight:600; } .dc-down { color:#c0392b; font-weight:600; }
+    .dc-grid { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:12px; }
+    .dc-s4{grid-column:span 4}.dc-s5{grid-column:span 5}.dc-s6{grid-column:span 6}.dc-s7{grid-column:span 7}.dc-s8{grid-column:span 8}.dc-s12{grid-column:span 12}
+    @@media (max-width:1000px){ .dc-s4,.dc-s5,.dc-s6,.dc-s7,.dc-s8{grid-column:span 12} }
+    .dc-head { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+    .dc svg text { fill:var(--dv-muted); font-size:11px; }
+    .dc svg .val { fill:currentColor; font-weight:600; paint-order:stroke; stroke:var(--paper,#fff); stroke-width:3px; stroke-linejoin:round; }
+    .dc-leg { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--dv-muted); }
+    .dc-leg i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
+    .dc table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+    .dc th, .dc td { padding:7px 8px; text-align:right; border-bottom:1px solid var(--dv-grid); white-space:nowrap; }
+    .dc th:first-child, .dc td:first-child { text-align:left; white-space:normal; }
+    .dc th { font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--dv-muted); font-weight:600; }
+    .dc-scroll { overflow-x:auto; }
+    .dc-bar { background:var(--dv-grid); border-radius:4px; height:10px; position:relative; flex:1; min-width:60px; }
+    .dc-bar > div { position:absolute; inset:0 auto 0 0; border-radius:4px; }
+    .dc-pill { display:inline-block; font-size:11px; font-weight:600; padding:1px 8px; border-radius:999px; background:var(--dv-grid); color:var(--dv-muted); }
+    .dc-CRITICO { background:#c0392b; color:#fff; } .dc-BAJO { background:#e9a23b; color:#fff; } .dc-RIESGO { background:#8e6bbf; color:#fff; } .dc-OK { background:#2a9d8f; color:#fff; }
+    .dc-per { all:unset; cursor:pointer; }
+    .dc-vacio { padding:24px 0; text-align:center; color:var(--dv-muted); }
+    .dc-form { display:flex; flex-wrap:wrap; gap:10px 14px; align-items:flex-end; margin-bottom:12px; }
+    .dc-btn { border:1px solid #16405f; background:#16405f; color:#fff; border-radius:6px; padding:6px 14px; font:inherit; font-size:13px; cursor:pointer; }
+    .dc-btn.sec { background:var(--paper,#fff); color:#16405f; }
+    .dc-btn[disabled] { opacity:.5; cursor:default; }
+    .dc-x { all:unset; cursor:pointer; color:#c0392b; font-weight:700; padding:0 6px; }
+</style>
+
+<div class="dc">
+<div class="d-flex align-center gap-3 mb-2 flex-wrap">
+    <MudText Typo="Typo.h5">Dashboard de consumo</MudText>
+    <MudText Typo="Typo.body2" Style="opacity:.7;" data-rango="1">@RangoTexto</MudText>
+    <MudSpacer />
+    <MudIconButton Icon="@Icons.Material.Filled.ZoomOut" Size="Size.Small" Style="color:var(--boton-backcolor,var(--ink));" Disabled="@(_zoom <= 0.5)" OnClick="@(() => CambiarZoom(-0.1))" title="Alejar" data-accion="zoom-menos" />
+    <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => CambiarZoom(null))" title="Volver al 100 %" data-accion="zoom-reset"><span data-zoom="1">@((int)Math.Round(_zoom * 100)) %</span></MudButton>
+    <MudIconButton Icon="@Icons.Material.Filled.ZoomIn" Size="Size.Small" Style="color:var(--boton-backcolor,var(--ink));" Disabled="@(_zoom >= 1.5)" OnClick="@(() => CambiarZoom(0.1))" title="Acercar" data-accion="zoom-mas" />
+</div>
+
+<div style="@($"zoom:{_zoom.ToString("0.##", CultureInfo.InvariantCulture)};")" data-contenido="1">
+
+<div class="dc-filtros" data-filtros="1">
+    <div class="dc-fg"><label>Período</label>
+        <div class="dc-chips" data-periodos="1">
+            @foreach (var p in _periodos) { var pp = p; <button type="button" class="dc-chip" aria-pressed="@(_periodo == pp ? "true" : "false")" @onclick="@(() => ElegirPeriodo(pp))" data-periodo="@pp">@pp</button> }
+        </div></div>
+    <div class="dc-fg"><label for="dc-d1">Desde</label><input id="dc-d1" type="date" value="@_desde.ToString("yyyy-MM-dd")" @onchange="@(e => FechaCambio(e.Value, true))" data-campo="desde" /></div>
+    <div class="dc-fg"><label for="dc-d2">Hasta</label><input id="dc-d2" type="date" value="@_hasta.ToString("yyyy-MM-dd")" @onchange="@(e => FechaCambio(e.Value, false))" data-campo="hasta" /></div>
+    <div class="dc-fg"><label>Turno</label>
+        <div class="dc-chips" data-turnos="1">
+            <button type="button" class="dc-chip" aria-pressed="@(_turno == "" ? "true" : "false")" @onclick="@(() => ElegirTurno(""))" data-turno="">Todos</button>
+            @foreach (var t in _turnos) { var tt = t; <button type="button" class="dc-chip" aria-pressed="@(_turno == tt.COD_TURNO ? "true" : "false")" @onclick="@(() => ElegirTurno(tt.COD_TURNO ?? ""))" data-turno="@tt.COD_TURNO" title="@(tt.HOR_INICIO.ToString(@"hh\:mm") + " a " + tt.HOR_FINAL.ToString(@"hh\:mm"))">@(tt.DES_TURNO ?? tt.COD_TURNO)</button> }
+        </div></div>
+    <div class="dc-fg"><label>Qué consumo</label>
+        <div class="dc-chips" data-tipos="1">
+            @foreach (var (cod, txt) in _tipos) { var c = cod; <button type="button" class="dc-chip" aria-pressed="@(_tipo == c ? "true" : "false")" @onclick="@(() => ElegirTipo(c))" data-tipo="@c">@txt</button> }
+        </div></div>
+    <button type="button" class="dc-mas" @onclick="@(() => _masFiltros = !_masFiltros)" data-accion="mas-filtros">@(_masFiltros ? "▾ Menos filtros" : "▸ Más filtros")</button>
+</div>
+@if (_masFiltros)
+{
+    <div class="dc-filtros" data-filtros-mas="1">
+        <div class="dc-fg"><label for="dc-suc">Sucursal</label>
+            <select id="dc-suc" value="@_sucursal" @onchange="@(async e => { _sucursal = e.Value?.ToString() ?? ""; await CargarAsync(); })" data-campo="sucursal"><option value="">Todas</option>@foreach (var s in _sucursales) { <option value="@s.Id.Trim()">@s.Texto</option> }</select></div>
+        <div class="dc-fg"><label for="dc-alm">Almacén</label>
+            <select id="dc-alm" value="@_almacen" @onchange="@(async e => { _almacen = e.Value?.ToString() ?? ""; await CargarAsync(); })" data-campo="almacen"><option value="">Todos</option>@foreach (var s in _almacenes) { <option value="@s.Id.Trim()">@s.Texto</option> }</select></div>
+        <div class="dc-fg"><label for="dc-hd">Horas</label>
+            <div style="display:flex;gap:6px;align-items:center;"><select id="dc-hd" value="@_horD" @onchange="@(async e => { _horD = int.Parse(e.Value?.ToString() ?? "0"); if (_horH < _horD) _horH = _horD; await CargarAsync(); })" data-campo="hor-desde">@for (var h = 0; h < 24; h++) { <option value="@h">@($"{h:00}:00")</option> }</select><span>a</span>
+                <select value="@_horH" @onchange="@(async e => { _horH = int.Parse(e.Value?.ToString() ?? "23"); if (_horH < _horD) _horD = _horH; await CargarAsync(); })" data-campo="hor-hasta">@for (var h = 0; h < 24; h++) { <option value="@h">@($"{h:00}:59")</option> }</select></div></div>
+        <div class="dc-fg"><label for="dc-gru">Grupo</label>
+            <select id="dc-gru" value="@_grupo" @onchange="@(async e => { _grupo = e.Value?.ToString() ?? ""; _familia = ""; _sub = ""; await CargarAsync(); })" data-campo="grupo"><option value="">Todos</option>@foreach (var g in Grupos()) { <option value="@g.Cod">@g.Des</option> }</select></div>
+        <div class="dc-fg"><label for="dc-fam">Familia</label>
+            <select id="dc-fam" value="@_familia" @onchange="@(async e => { _familia = e.Value?.ToString() ?? ""; _sub = ""; await CargarAsync(); })" data-campo="familia" disabled="@(_grupo == "")"><option value="">Todas</option>@foreach (var f in Familias()) { <option value="@f.Cod">@f.Des</option> }</select></div>
+        <div class="dc-fg"><label for="dc-sub">Subfamilia</label>
+            <select id="dc-sub" value="@_sub" @onchange="@(async e => { _sub = e.Value?.ToString() ?? ""; await CargarAsync(); })" data-campo="subfamilia" disabled="@(_familia == "")"><option value="">Todas</option>@foreach (var f in Subfamilias()) { <option value="@f.Cod">@f.Des</option> }</select></div>
+        <label class="dc-chk"><input type="checkbox" checked="@_soloPer" @onchange="@(async e => { _soloPer = (bool)(e.Value ?? false); await CargarAsync(); })" data-campo="solo-perecibles" /> Solo perecibles</label>
+        <label class="dc-chk"><input type="checkbox" checked="@_otros" @onchange="@(async e => { _otros = (bool)(e.Value ?? false); await CargarAsync(); })" data-campo="incluir-otros" /> Incluir mermas y otras salidas</label>
+    </div>
+}
+<div class="dc-filtros" data-proyeccion-filtros="1">
+    <div class="dc-fg"><label for="dc-base">Base de la proyección</label>
+        <select id="dc-base" value="@_base" @onchange="@(async e => { _base = int.Parse(e.Value?.ToString() ?? "14"); await CargarAsync(); })" data-campo="base"><option value="7">Últimos 7 días</option><option value="14">Últimos 14 días</option><option value="30">Últimos 30 días</option></select></div>
+    <div class="dc-fg"><label for="dc-cub">Días a cubrir</label><input id="dc-cub" type="number" min="1" max="90" value="@_cubrir" @onchange="@(async e => { _cubrir = Math.Clamp(int.TryParse(e.Value?.ToString(), out var n) ? n : 7, 1, 90); await CargarAsync(); })" data-campo="cubrir" /></div>
+    <label class="dc-chk"><input type="checkbox" checked="@_mismoDia" @onchange="@(async e => { _mismoDia = (bool)(e.Value ?? false); await CargarAsync(); })" data-campo="mismo-dia" /> Solo el mismo día de la semana</label>
+</div>
+
+@if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2" data-error="dc">@_error</MudAlert> }
+@if (_cargando) { <MudProgressLinear Indeterminate="true" /> }
+
+<div class="dc-tabs" role="tablist" data-tabs="1">
+    <button type="button" role="tab" class="dc-tab" aria-selected="@(_tab == "dashboard" ? "true" : "false")" @onclick="@(() => _tab = "dashboard")" data-tab="dashboard">Dashboard</button>
+    <button type="button" role="tab" class="dc-tab" aria-selected="@(_tab == "proyeccion" ? "true" : "false")" @onclick="@(() => _tab = "proyeccion")" data-tab="proyeccion">Proyección de compras</button>
+    <button type="button" role="tab" class="dc-tab" aria-selected="@(_tab == "perecibilidad" ? "true" : "false")" @onclick="@(async () => { _tab = "perecibilidad"; await CargarReglasAsync(); })" data-tab="perecibilidad">Perecibilidad</button>
+</div>
+
+@if (_d is not null && _tab != "perecibilidad")
+{
+    var k = _d.Kpis.FirstOrDefault(x => x.PERIODO == 1) ?? new ConsumoKpi();
+    var kp = _d.Kpis.FirstOrDefault(x => x.PERIODO == 2);
+    <section class="dc-kpis" data-kpis="1">
+        <div class="dc-kpi"><div class="l">Consumo valorizado</div><div class="v" data-kpi="valor">@M(k.VALOR)</div><div class="d">@Delta(k.VALOR, kp?.VALOR)</div></div>
+        <div class="dc-kpi"><div class="l">Productos consumidos</div><div class="v" data-kpi="productos">@k.PRODUCTOS.ToString("N0", Cul)</div><div class="d">@k.INSUMOS insumos · @k.REVENTA de reventa</div></div>
+        <div class="dc-kpi"><div class="l">Por agotarse</div><div class="v" data-kpi="criticos">@_d.Resumen.CRITICOS.ToString("N0", Cul)</div><div class="d">No alcanzan hasta que llegue la reposición</div></div>
+        <div class="dc-kpi"><div class="l">Riesgo de perecer</div><div class="v" data-kpi="riesgo">@_d.Resumen.RIESGO.ToString("N0", Cul)</div><div class="d">Stock mayor a lo que dura</div></div>
+        <div class="dc-kpi"><div class="l">Compra sugerida</div><div class="v" data-kpi="compra">@M(_d.Resumen.COMPRA_SUGERIDA)</div><div class="d">@_d.Resumen.PRODUCTOS_A_COMPRAR productos para @_cubrir días</div></div>
+    </section>
+}
+
+@if (_d is not null && _tab == "dashboard")
+{
+    var k1 = _d.Kpis.FirstOrDefault(x => x.PERIODO == 1);
+    @if (k1 is null || (k1.PRODUCTOS == 0 && _d.Proyeccion.Count == 0))
+    {
+        <div class="dc-p dc-vacio" data-vacio="1">No hay consumo de almacén en este período con estos filtros. El consumo sale de los pedidos cobrados del POS: prueba con otras fechas, otro turno o "Incluir mermas y otras salidas".</div>
+    }
+    else
+    {
+    <div class="dc-grid">
+        <section class="dc-p dc-s8" data-panel="dias">
+            <div class="dc-head"><div><h2>Consumo por día y turno</h2><div class="hint">Valor del consumo; cada barra es un día y sus colores son los turnos.</div></div>
+                <div class="dc-leg">@foreach (var (c, i) in TurnosEnDatos().Select((c, i) => (c, i))) { <span><i style="background:@Color(i)"></i>@c.Nombre</span> }</div></div>
+            @SvgDias()
+        </section>
+        <section class="dc-p dc-s4" data-panel="horas">
+            <div class="dc-head"><div><h2>Consumo por hora</h2><div class="hint">Promedio diario del período, por hora del día.</div></div></div>
+            @SvgHoras()
+        </section>
+        <section class="dc-p dc-s12" data-panel="top">
+            <div class="dc-head"><div><h2>Lo más consumido</h2><div class="hint">Los 20 productos de mayor valor en el período.</div></div></div>
+            @{ var maxT = _d.Top.Count == 0 ? 1 : Math.Max(_d.Top.Max(x => x.VALOR), 1); }
+            <div class="dc-scroll"><table data-tabla="top">
+                <thead><tr><th>Producto</th><th>Tipo</th><th>Cantidad</th><th>Valor</th><th style="min-width:160px;">Frente al mayor</th></tr></thead>
+                <tbody>
+                @foreach (var t in _d.Top)
+                {
+                    <tr data-producto="@t.COD_PRODUCTO"><td>@t.DES_PRODUCTO</td><td><span class="dc-pill">@(t.TIPO == "R" ? "Reventa" : "Insumo")</span></td><td>@t.CANTIDAD.ToString("N2", Cul) @t.COD_UNIDAD_MEDIDA</td><td>@M(t.VALOR)</td>
+                        <td><div class="dc-bar"><div style="width:@F((double)(t.VALOR / maxT) * 100)%;background:@(t.TIPO == "R" ? "#e9a23b" : "#2a6f9e");"></div></div></td></tr>
+                }
+                </tbody>
+            </table></div>
+        </section>
+    </div>
+    }
+}
+
+@if (_d is not null && _tab == "proyeccion")
+{
+    var filas = Proyeccion().ToList();
+    <section class="dc-p" data-panel="proyeccion">
+        <div class="dc-head"><div><h2>Proyección de compras</h2><div class="hint">Sugerido = consumo diario × (días a cubrir + días de reposición) − stock. Un perecible no se cubre por más días de los que dura. Costo: el último del kardex.</div></div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <div class="dc-chips" data-estados="1">
+                    @foreach (var (cod, txt) in _estados) { var c = cod; <button type="button" class="dc-chip" aria-pressed="@(_estado == c ? "true" : "false")" @onclick="@(() => _estado = c)" data-estado="@c">@txt</button> }
+                </div>
+                <button type="button" class="dc-btn sec" @onclick="ExportarCsv" disabled="@(filas.Count == 0)" data-accion="exportar">Exportar CSV</button>
+            </div></div>
+        @if (filas.Count == 0) { <div class="dc-vacio" data-vacio="proyeccion">No hay productos con consumo en la base elegida.</div> }
+        else
+        {
+        <div class="dc-scroll"><table data-tabla="proyeccion">
+            <thead><tr><th>Producto</th><th>Tipo</th><th>Stock</th><th>Consumo / día</th><th>Cobertura</th><th>Reposición</th><th>Perecible</th><th>Sugerido</th><th>Costo</th><th>Valor</th><th>Estado</th></tr></thead>
+            <tbody>
+            @foreach (var f in filas)
+            {
+                <tr data-producto="@f.COD_PRODUCTO" data-estado-fila="@f.COD_ESTADO">
+                    <td>@f.DES_PRODUCTO</td><td>@(f.TIPO == "R" ? "Reventa" : "Insumo")</td>
+                    <td>@f.STOCK.ToString("N2", Cul) @f.COD_UNIDAD_MEDIDA</td><td>@f.CONSUMO_DIARIO.ToString("N2", Cul)</td>
+                    <td>@(f.COBERTURA_DIAS is { } c ? c.ToString("N1", Cul) + " d" : "—")</td><td>@f.NUM_REPOSICION_DIAS d</td>
+                    <td>
+                        @if (_edita == f.COD_PRODUCTO)
+                        {
+                            <span style="display:inline-flex;gap:6px;align-items:center;">
+                                <label class="dc-chk"><input type="checkbox" checked="@_editPer" @onchange="@(e => _editPer = (bool)(e.Value ?? false))" data-campo="edit-perecible" /> perece en</label>
+                                <input type="number" min="1" value="@_editDias" disabled="@(!_editPer)" @onchange="@(e => _editDias = int.TryParse(e.Value?.ToString(), out var n) ? n : 0)" data-campo="edit-dias" /> d
+                                <button type="button" class="dc-btn" @onclick="GuardarProducto" data-accion="guardar-producto">Guardar</button>
+                                <button type="button" class="dc-btn sec" @onclick="@(() => _edita = null)" data-accion="cancelar-producto">Cancelar</button>
+                            </span>
+                        }
+                        else
+                        {
+                            <button type="button" class="dc-per" @onclick="@(() => Editar(f))" title="Cambiar la perecibilidad de este producto" data-accion="editar-perecibilidad"><span class="dc-pill">@(f.FLG_PERECIBLE ? $"{f.NUM_DIAS_VIDA_UTIL} d" : "No")</span></button>
+                        }
+                    </td>
+                    <td><b>@(f.SUGERIDO > 0 ? f.SUGERIDO.ToString("N2", Cul) : "—")</b></td><td>@M2(f.COSTO)</td><td>@(f.VAL_SUGERIDO > 0 ? M(f.VAL_SUGERIDO) : "—")</td>
+                    <td><span class="dc-pill dc-@f.COD_ESTADO" title="@(f.EXCEDENTE_PERECIBLE > 0 ? $"Sobran {f.EXCEDENTE_PERECIBLE.ToString("N2", Cul)} sobre lo que dura" : "")">@NombreEstado(f.COD_ESTADO)</span></td>
+                </tr>
+            }
+            <tr><td colspan="9" style="text-align:right;font-weight:700;">Compra sugerida</td><td style="font-weight:700;" data-total="1">@M(filas.Sum(x => x.VAL_SUGERIDO))</td><td></td></tr>
+            </tbody>
+        </table></div>
+        }
+    </section>
+}
+
+@if (_tab == "perecibilidad")
+{
+    <section class="dc-p" data-panel="perecibilidad">
+        <div class="dc-head"><div><h2>Reglas de perecibilidad</h2><div class="hint">Marca una familia, subfamilia o producto como perecible y cuánto demora en perecer. Manda el más específico: producto, luego subfamilia, luego familia.</div></div></div>
+        <div class="dc-form" data-form="regla">
+            <div class="dc-fg"><label for="dc-nivel">Aplica a</label>
+                <select id="dc-nivel" value="@_nNivel" @onchange="@(e => { _nNivel = e.Value?.ToString() ?? "F"; _nFamilia = _nSub = ""; _nProducto = null; })" data-campo="nivel"><option value="F">Una familia</option><option value="S">Una subfamilia</option><option value="P">Un producto</option></select></div>
+            @if (_nNivel != "P")
+            {
+                <div class="dc-fg"><label for="dc-ng">Grupo</label><select id="dc-ng" value="@_nGrupo" @onchange="@(e => { _nGrupo = e.Value?.ToString() ?? ""; _nFamilia = _nSub = ""; })" data-campo="n-grupo"><option value="">—</option>@foreach (var g in Grupos()) { <option value="@g.Cod">@g.Des</option> }</select></div>
+                <div class="dc-fg"><label for="dc-nf">Familia</label><select id="dc-nf" value="@_nFamilia" @onchange="@(e => { _nFamilia = e.Value?.ToString() ?? ""; _nSub = ""; })" disabled="@(_nGrupo == "")" data-campo="n-familia"><option value="">—</option>@foreach (var f in FamiliasDe(_nGrupo)) { <option value="@f.Cod">@f.Des</option> }</select></div>
+                @if (_nNivel == "S")
+                {
+                    <div class="dc-fg"><label for="dc-ns">Subfamilia</label><select id="dc-ns" value="@_nSub" @onchange="@(e => _nSub = e.Value?.ToString() ?? "")" disabled="@(_nFamilia == "")" data-campo="n-sub"><option value="">—</option>@foreach (var f in SubfamiliasDe(_nGrupo, _nFamilia)) { <option value="@f.Cod">@f.Des</option> }</select></div>
+                }
+            }
+            else
+            {
+                <div class="dc-fg" style="min-width:260px;"><label>Producto</label>
+                    <MudAutocomplete T="ComboboxItem" Value="_nProducto" ValueChanged="@(v => _nProducto = v)" SearchFunc="BuscarProducto" ToStringFunc="@(p => p?.Texto ?? "")" Dense="true" Variant="Variant.Outlined" Margin="Margin.Dense" CoerceText="false" Placeholder="Escribe para buscar..." data-campo="n-producto" /></div>
+            }
+            <label class="dc-chk"><input type="checkbox" checked="@_nPer" @onchange="@(e => _nPer = (bool)(e.Value ?? false))" data-campo="n-perecible" /> Es perecible</label>
+            <div class="dc-fg"><label for="dc-nd">Demora en perecer (días)</label><input id="dc-nd" type="number" min="1" value="@_nDias" disabled="@(!_nPer)" @onchange="@(e => _nDias = int.TryParse(e.Value?.ToString(), out var n) ? n : 0)" data-campo="n-dias" /></div>
+            <button type="button" class="dc-btn" @onclick="GuardarRegla" data-accion="guardar-regla">Guardar regla</button>
+        </div>
+        @if (_reglas.Count == 0) { <div class="dc-vacio" data-vacio="reglas">Aún no hay reglas: ningún producto se considera perecible.</div> }
+        else
+        {
+            <div class="dc-scroll"><table data-tabla="reglas">
+                <thead><tr><th>Nivel</th><th>Nombre</th><th>Perecible</th><th>Demora en perecer</th><th></th></tr></thead>
+                <tbody>
+                @foreach (var r in _reglas)
+                {
+                    <tr data-regla="@r.NUM_PERECIBILIDAD"><td>@r.DES_NIVEL</td><td>@r.DES_NOMBRE</td><td>@(r.FLG_PERECIBLE ? "Sí" : "No")</td><td>@(r.NUM_DIAS_VIDA_UTIL is { } d ? d + " días" : "—")</td>
+                        <td><button type="button" class="dc-x" title="Quitar la regla" @onclick="@(() => EliminarRegla(r.NUM_PERECIBILIDAD))" data-accion="eliminar-regla">✕</button></td></tr>
+                }
+                </tbody>
+            </table></div>
+        }
+    </section>
+}
+</div>
+</div>

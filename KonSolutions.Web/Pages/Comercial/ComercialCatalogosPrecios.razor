@@ -1,0 +1,233 @@
+@page "/comercial/catalogos-precios"
+@attribute [Authorize]
+@using CatModel = KONSolutions.Shared.Models.Comercial.ComercialCatalogosPrecios
+@inject ISnackbar Snackbar
+@inject HttpClient Http
+@inject ConfigService ConfigSvc
+@inject IDialogService DialogService
+@inject AccessLogService AccessLog
+@inject ControlCambiosClientService Cambios
+@inject ShortcutService ShortcutSvc
+@implements IDisposable
+@inject ErrorLogService ErrorLog
+
+<PageTitle>Catálogos de Precios · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<div class="d-flex align-center gap-3 mb-4 grid-header-compacto">
+    <div class="grid-header-titulo">
+        <TituloPagina Fallback="Catálogos de Precios" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        <MudText Class="mono" Style="opacity:.5;font-size:.82rem;color:var(--subtitulo-color,#6b6358);">Schema COMERCIAL · @_visibles.Count de @_items.Count registros</MudText>
+    </div>
+    <BarraBusqueda @bind-Value="_search" OnSearch="Buscar" Placeholder="Buscar catálogo de precios..." DebounceInterval="400" MaxWidth="719px" Class="grid-header-search" />
+    <GridClearFiltersButton OnClear="LimpiarFiltros" HasFilters="@(_filtros.Any(f=>f.Value is not null))" />
+    <div class="grid-header-divider"></div>
+    <div class="d-flex gap-2">
+        <GridRefreshButton OnRefresh="Load" />
+        <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion"
+                         Zona="@AccionesBotones.ZonaBotones.Header" OnAccion="OnAccionHeader" />
+    </div>
+</div>
+
+<MudTabs @bind-ActivePanelIndex="_tab" Elevation="0" Rounded="false" ApplyEffectsToContainer="true" PanelClass="pt-3">
+    <MudTabPanel Text="Catálogos" Icon="@Icons.Material.Filled.Inventory2">
+<MudPaper Elevation="0" Style="border:1px solid var(--line);">
+    <div data-resizable-grid="catalogos-precios" style="position:relative;">
+    <MudDataGrid T="CatModel" Items="_visibles" Dense="true" Hover="true" Striped="true"
+                 Height="100%" FixedHeader="true" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica"
+                 RowClick="@(a => _seleccionado = a.Item)" RowStyleFunc="@(FilaSeleccionada)">
+        <Columns>
+            @foreach (var (col, titulo, ancho) in _columnas)
+            {
+                var c = col;
+                <TemplateColumn Sortable="false" Title="@titulo" Width="@ancho">
+                    <HeaderTemplate>
+                        <div class="d-flex align-center gap-1"><EncabezadoOrdenable Texto="@titulo" Activo="@(_ordenColumna == c)" Ascendente="_ordenAscendente" OnClick="@(() => ToggleOrden(c))" />
+                            <FiltroExcelColumna T="CatModel" ItemsBase="@Base(c)" ValorDe="@(x => Valor(x, c))"
+                                                ValoresActivos="_filtros.GetValueOrDefault(c)" ValoresActivosChanged="@(v => Filtro(c, v))" />
+                        </div>
+                    </HeaderTemplate>
+                    <CellTemplate>@Valor(context.Item, c)</CellTemplate>
+                </TemplateColumn>
+            }
+            <TemplateColumn Title="Acciones" Sortable="false" Width="260px">
+                <CellTemplate>
+                    @{ var item = context.Item; }
+                    <MudIconButton Icon="@Icons.Material.Filled.PriceChange" Color="Color.Primary" Size="Size.Small" Title="Precios por producto y combos" OnClick="@(() => IrAPrecios(item))" data-campo="ir-precios" />
+                    <MudIconButton Icon="@Icons.Material.Filled.EventAvailable" Color="Color.Primary" Size="Size.Small" Title="Vigencias: cuándo vale el catálogo (días, horas, fechas, feriados)" OnClick="@(() => Vigencias(item))" data-campo="ir-vigencias" />
+                    <MudIconButton Icon="@Icons.Material.Filled.ContentCopy" Color="Color.Primary" Size="Size.Small" Title="Copiar catálogo (cabecera, precios y combos)" OnClick="@(() => Copiar(item))" data-campo="copiar-catalogo" />
+                    <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion"
+                                     Zona="@AccionesBotones.ZonaBotones.Grilla" OnAccion="@(b=>OnAccionGrilla(item,b))" />
+                </CellTemplate>
+            </TemplateColumn>
+        </Columns>
+        <NoRecordsContent><MudText Class="pa-6 mono" Style="opacity:.5;">Sin registros.</MudText></NoRecordsContent>
+        <PagerContent><MudDataGridPager T="CatModel" /></PagerContent>
+    </MudDataGrid>
+    <div class="grid-resize-handle"></div>
+    </div>
+</MudPaper>
+    </MudTabPanel>
+    <MudTabPanel Text="@(_seleccionado is null ? "Precios por producto y combos" : $"Precios · {_seleccionado.NUM_CATALOGO_PRECIOS} {_seleccionado.DES_CATALOGO_PRECIOS}")" Icon="@Icons.Material.Filled.PriceChange">
+        <div class="d-flex align-center gap-3 mb-3 flex-wrap">
+            <div style="width:420px;max-width:100%;">
+                <AriaCombo TItem="ComboboxItem" Items="_catalogosCombo" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)"
+                           Value="@(_seleccionado?.NUM_CATALOGO_PRECIOS?.ToString())" ValueChanged="ElegirCatalogo" Label="Catálogo" Class="mb-0" />
+            </div>
+            @if (_seleccionado is not null) { <MudText Class="mono" Style="opacity:.6;font-size:.8rem;">@_seleccionado.DES_TIPO_CATALOGO_PRECIO · @_seleccionado.COD_MONEDA · @_seleccionado.DES_TEMPORADA @_seleccionado.DES_COLECCION</MudText> }
+        </div>
+        @if (_seleccionado?.NUM_CATALOGO_PRECIOS is int numSel)
+        {
+            <ComercialCatalogosPreciosDetallePanel NumCatalogo="numSel" EsPromocion="@_seleccionado.FLG_PROMOCION" DesCatalogo="@_seleccionado.DES_CATALOGO_PRECIOS" CodMoneda="@_seleccionado.COD_MONEDA"
+                                                   CodTipoEstado="_seleccionado.COD_TIPO_ESTADO" CodEstado="_seleccionado.COD_ESTADO" AltoGrilla="56vh" />
+        }
+        else { <MudText Class="mono pa-4" Style="opacity:.55;">Elige un catálogo (o pulsa el icono de precios en la grilla) para ver y editar sus precios por producto y los combos.</MudText> }
+    </MudTabPanel>
+</MudTabs>
+
+@code {
+    private CatModel? _seleccionado;
+    private int _tab;
+    private List<ComboboxItem> _catalogosCombo => _items.Where(x => x.NUM_CATALOGO_PRECIOS is not null).Select(x => new ComboboxItem { Id = x.NUM_CATALOGO_PRECIOS!.Value.ToString(), Texto = $"{x.NUM_CATALOGO_PRECIOS} - {x.DES_CATALOGO_PRECIOS}" }).ToList();
+    private Task ElegirCatalogo(string? v) { _seleccionado = _items.FirstOrDefault(x => x.NUM_CATALOGO_PRECIOS?.ToString() == v); return Task.CompletedTask; }
+    private string? FilaSeleccionada(CatModel x, int _) => _seleccionado?.NUM_CATALOGO_PRECIOS == x.NUM_CATALOGO_PRECIOS ? "background:var(--mud-palette-action-default-hover);" : null;
+
+    [Parameter] public string CodAplicacion       { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+
+    private Func<Task>? _onCambio;
+    private List<CatModel> _items = new();
+    private string _search = "";
+    private readonly Dictionary<int, HashSet<string>?> _filtros = new();
+    private int? _ordenColumna;
+    private bool _ordenAscendente = true;
+
+    // (columna, titulo, ancho)
+    private static readonly (int, string, string)[] _columnas =
+    {
+        (0, "N°", "80px"), (1, "Descripción", "260px"), (2, "Tipo", "140px"), (3, "Moneda", "110px"),
+        (4, "Empresa", "200px"), (5, "Temporada", "140px"), (6, "Colección", "140px"), (7, "Sucursal", "170px"), (8, "Zona", "150px"), (9, "Promoción", "110px"), (10, "Prioridad", "100px"), (11, "Vigencia", "130px"), (12, "Estado", "110px")
+    };
+
+    private static string Valor(CatModel x, int c) => c switch
+    {
+        0 => x.NUM_CATALOGO_PRECIOS?.ToString() ?? "",
+        1 => x.DES_CATALOGO_PRECIOS ?? "",
+        2 => x.DES_TIPO_CATALOGO_PRECIO ?? x.COD_TIPO_CATALOGO_PRECIO ?? "",
+        3 => x.DES_MONEDA ?? x.COD_MONEDA ?? "",
+        4 => x.DES_ENTIDAD_EMPRESA ?? "",
+        5 => x.DES_TEMPORADA ?? "",
+        6 => x.DES_COLECCION ?? "",
+        7 => x.DES_SUCURSAL ?? (string.IsNullOrEmpty(x.COD_SUCURSAL) ? "(todas)" : x.COD_SUCURSAL),
+        8 => x.DES_ZONIFICACION ?? (string.IsNullOrEmpty(x.COD_ZONIFICACION) ? "(toda la sucursal)" : x.COD_ZONIFICACION),
+        9 => x.FLG_PROMOCION ? (x.FLG_COMBINABLE ? "Sí (combinable)" : "Sí") : "—",
+        10 => x.NUM_PRIORIDAD?.ToString() ?? "",
+        11 => x.NUM_VIGENCIAS == 0 ? "Siempre" : $"{x.NUM_VIGENCIAS} vigencia(s)",
+        _ => x.DES_ESTADO ?? ""
+    };
+
+    private void ToggleOrden(int c) { if (_ordenColumna == c) _ordenAscendente = !_ordenAscendente; else { _ordenColumna = c; _ordenAscendente = true; } StateHasChanged(); }
+    private List<CatModel> Ordenar(List<CatModel> l)
+    {
+        if (_ordenColumna is not int c) return l;
+        // el N° ordena como numero
+        Func<CatModel, object> k = c == 0 ? x => x.NUM_CATALOGO_PRECIOS ?? 0 : x => Valor(x, c);
+        return (_ordenAscendente ? l.OrderBy(k) : l.OrderByDescending(k)).ToList();
+    }
+    private List<CatModel> _visibles => Ordenar(Aplicar(-1));
+    private List<CatModel> Base(int c) => Aplicar(c);
+    private List<CatModel> Aplicar(int excepto)
+    {
+        IEnumerable<CatModel> q = _items;
+        foreach (var (c, v) in _filtros) if (c != excepto && v is not null) q = q.Where(x => v.Contains(Valor(x, c)));
+        return q.ToList();
+    }
+    private void Filtro(int c, HashSet<string>? v) { _filtros[c] = v; StateHasChanged(); }
+    private void LimpiarFiltros() { foreach (var k in _filtros.Keys.ToList()) _filtros[k] = null; StateHasChanged(); }
+
+    private async Task Buscar() => await Load();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await AccessLog.LogNavegacionAsync("COMERCIAL", "CatalogosPrecios");
+        await Load();
+        _onCambio = async () => await InvokeAsync(async () => { await Load(); StateHasChanged(); });
+        Cambios.Suscribir("COMERCIAL.CATALOGOS_PRECIOS", _onCambio);
+        ShortcutSvc.NuevoRequested += OnAtajoNuevo;
+    }
+
+    private async void OnAtajoNuevo() => await InvokeAsync(() => Abrir(null, CrudModo.Create));
+
+    private async Task Load()
+    {
+        try
+        {
+            var ruta = string.IsNullOrWhiteSpace(_search) ? ApiRoutes.Comercial.CatalogosPrecios : $"{ApiRoutes.Comercial.CatalogosPrecios}/search?search={Uri.EscapeDataString(_search)}";
+            var r = await Http.GetFromJsonAsync<KONSolutions.Shared.Common.ApiResponse<List<CatModel>>>(ruta);
+            _items = r?.Data ?? new();
+        }
+        catch (Exception ex)
+        {
+            await ErrorLog.LogAsync(ex, nameof(ComercialCatalogosPrecios), nameof(Load));
+            await ErrorDialogHelper.MostrarAvisoAsync("No se pudo cargar la información. Ver detalle en el log de errores.", DialogService, nameof(ComercialCatalogosPrecios));
+            _items = new();
+        }
+    }
+
+    private Task OnAccionHeader(BotonTreeviewItem b) => b.FLG_ACCION_POST == true ? Abrir(null, CrudModo.Create) : Task.CompletedTask;
+
+    private Task OnAccionGrilla(CatModel item, BotonTreeviewItem b)
+    {
+        // del más específico al más genérico (Modificar trae GET y PUT; Eliminar, GET y DELETE)
+        if (b.FLG_ACCION_DELETE == true) return Abrir(item, CrudModo.Delete);
+        if (b.FLG_ACCION_PUT    == true) return Abrir(item, CrudModo.Update);
+        if (b.FLG_ACCION_GET    == true) return Abrir(item, CrudModo.Read);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Copia el catálogo (cabecera, precios y componentes de combo) en uno nuevo y lo deja seleccionado.</summary>
+    private async Task Vigencias(CatModel c)
+    {
+        if (c.NUM_CATALOGO_PRECIOS is not int n) return;
+        var dlg = await DialogService.ShowAsync<ComercialCatalogosPreciosVigenciasDialog>($"Vigencias · {c.DES_CATALOGO_PRECIOS}",
+            new DialogParameters { ["NumCatalogo"] = n, ["DesCatalogo"] = c.DES_CATALOGO_PRECIOS, ["CodAplicacion"] = CodAplicacion, ["CodOpcionAplicacion"] = CodOpcionAplicacion },
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        await dlg.Result;
+        await Load();
+    }
+
+    private async Task Copiar(CatModel c)
+    {
+        if (c.NUM_CATALOGO_PRECIOS is not int num) return;
+        var dlg = await DialogService.ShowAsync<ComercialCatalogosPreciosCopiarDialog>($"Copiar · {c.DES_CATALOGO_PRECIOS}",
+            new DialogParameters { ["NumOrigen"] = num, ["DesOrigen"] = c.DES_CATALOGO_PRECIOS },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        var res = await dlg.Result;
+        if (res is null || res.Canceled) return;
+        await Load();
+        if (res.Data is int nuevo && nuevo > 0) _seleccionado = _items.FirstOrDefault(x => x.NUM_CATALOGO_PRECIOS == nuevo);
+        Snackbar.Add("Catálogo copiado.", Severity.Success);
+    }
+
+    /// <summary>Selecciona el catálogo y pasa a la pestaña de precios.</summary>
+    private void IrAPrecios(CatModel c) { _seleccionado = c; _tab = 1; }
+
+    private async Task Abrir(CatModel? item, CrudModo modo)
+    {
+        var titulo = modo switch
+        {
+            CrudModo.Create => "Nuevo catálogo de precios",
+            CrudModo.Delete => $"Eliminar · {item?.DES_CATALOGO_PRECIOS}",
+            _               => $"Editar · {item?.DES_CATALOGO_PRECIOS}"
+        };
+        var dlg = await DialogService.ShowAsync<ComercialCatalogosPreciosDialog>(titulo,
+            new DialogParameters { ["Item"] = item, ["Modo"] = modo, ["CodAplicacion"] = CodAplicacion, ["CodOpcionAplicacion"] = CodOpcionAplicacion },
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        if ((await dlg.Result) is { Canceled: false }) await Load();
+    }
+
+    public void Dispose()
+    {
+        Cambios.Desuscribir("COMERCIAL.CATALOGOS_PRECIOS", _onCambio ?? (() => Task.CompletedTask));
+        ShortcutSvc.NuevoRequested -= OnAtajoNuevo;
+    }
+}

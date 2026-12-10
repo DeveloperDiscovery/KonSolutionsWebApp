@@ -1,0 +1,48 @@
+@using KONSolutions.Shared.Models.Comercial
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+<MudDialog>
+    <DialogContent>
+        <MudText Class="mb-3">Nota sobre el comprobante <b>@Origen?.NUM_COMPROBANTE_PAGO</b> (@Origen?.DES_ENTIDAD). Se crea en borrador con las líneas del comprobante: edítalas y emítela.</MudText>
+        <AriaCombo TItem="ComboboxItem" Items="TiposNota" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="_tipoComprobante" ValueChanged="CambiarTipo" Label="Tipo de nota" Class="mb-3" />
+        <AriaCombo TItem="ComboboxItem" Items="Motivos" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" @bind-Value="_tipoNota" Label="Motivo (catálogo SUNAT)" Class="mb-3" />
+        <MudTextField T="string" @bind-Value="_sustento" Label="Sustento" Variant="Variant.Outlined" Lines="2" MaxLength="250" Immediate="true" data-campo="sustento-nota" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Cancel())">Cancelar</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_saving || string.IsNullOrWhiteSpace(_tipoComprobante) || string.IsNullOrWhiteSpace(_tipoNota) || string.IsNullOrWhiteSpace(_sustento))" OnClick="Crear" data-campo="crear-nota">Crear nota</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public ComercialRegistroVenta? Origen { get; set; }
+    [Parameter] public ComercialRegistroVentaCombos Combos { get; set; } = new();
+    private string? _tipoComprobante, _tipoNota;
+    private string _sustento = "";
+    private bool _saving;
+
+    private static readonly (string, string)[] Credito = { ("01", "Anulación de la operación"), ("02", "Anulación por error en el RUC"), ("03", "Corrección por error en la descripción"), ("04", "Descuento global"), ("05", "Descuento por ítem"),
+        ("06", "Devolución total"), ("07", "Devolución por ítem"), ("08", "Bonificación"), ("09", "Disminución en el valor"), ("10", "Otros conceptos"), ("11", "Ajustes de operaciones de exportación"), ("12", "Ajustes afectos al IVAP"), ("13", "Corrección del monto neto pendiente de pago") };
+    private static readonly (string, string)[] Debito = { ("01", "Intereses por mora"), ("02", "Aumento en el valor"), ("03", "Penalidades / otros conceptos"), ("11", "Ajustes de operaciones de exportación"), ("12", "Ajustes afectos al IVAP") };
+
+    /// <summary>Las notas de emisión propia: crédito (SUNAT 07) y débito (08).</summary>
+    private List<ComboboxItem> TiposNota => Combos.TIPOS_COMPROBANTE.Where(t => t.COD_COMPROBANTE_PAGO_SUNAT is 7 or 8).Select(t => new ComboboxItem { Id = t.COD_TIPO_COMPROBANTE_PAGO, Texto = t.DES_TIPO_COMPROBANTE_PAGO ?? t.COD_TIPO_COMPROBANTE_PAGO }).ToList();
+    private int? Sunat => Combos.TIPOS_COMPROBANTE.FirstOrDefault(t => t.COD_TIPO_COMPROBANTE_PAGO == _tipoComprobante)?.COD_COMPROBANTE_PAGO_SUNAT;
+    private List<ComboboxItem> Motivos => (Sunat == 8 ? Debito : Sunat == 7 ? Credito : Array.Empty<(string, string)>()).Select(m => new ComboboxItem { Id = m.Item1, Texto = $"{m.Item1} - {m.Item2}" }).ToList();
+    private Task CambiarTipo(string? v) { _tipoComprobante = v; _tipoNota = null; return Task.CompletedTask; }
+
+    private async Task Crear()
+    {
+        _saving = true;
+        var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Comercial.RegistroVentas}/{Origen!.NUM_REGISTRO}/nota", new { COD_TIPO_COMPROBANTE_PAGO = _tipoComprobante, COD_TIPO_NOTA = _tipoNota, DES_SUSTENTO_NOTA = _sustento });
+        _saving = false;
+        if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ComercialRegistroVentaNotaDialog), nameof(Crear)); return; }
+        var r = await resp.Content.ReadFromJsonAsync<KONSolutions.Shared.Common.ApiResponse<decimal>>();
+        Snackbar.Add("Nota creada en borrador.", Severity.Success);
+        MudDialog.Close(DialogResult.Ok(r?.Data ?? 0m));
+    }
+}

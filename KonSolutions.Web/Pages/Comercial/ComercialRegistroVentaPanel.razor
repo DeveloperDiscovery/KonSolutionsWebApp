@@ -1,0 +1,651 @@
+@using System.Globalization
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Shared.Models
+@using KONSolutions.Shared.Common
+@using System.Net.Http.Json
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+@inject KONSolutions.Web.Services.ConfigService ConfigSvc
+@*
+    Documento del Registro de Ventas (FINANZAS.COMPROBANTES_PAGO y _DETALLE, clase VNTAS), embebido como segunda solapa de ComercialRegistroVentas.razor — la misma ficha que RegistroCompraDocumento.razor:
+    dos paneles de cabecera lado a lado y, debajo, lo que cuelga del comprobante.
+    · Qué inputs se habilitan lo deciden las características del Tipo de operación (ESTANDAR.TIPOS_OPERACION): el centro de costo con FLG_CENTRO_COSTO, el proyecto con FLG_PROYECTO, el lote con FLG_LOTE_CONTROL,
+      el incoterm con FLG_COMERCIO_EXTERIOR y el motivo con FLG_DEVOLUCION o FLG_CARGO.
+    · Los tipos de comprobante que se ofrecen son los del tipo de operación (TIPOS_COMPROBANTE_POR_OPERACION); si el tipo no tiene ninguno, los de emisión propia.
+    · Debajo: Líneas siempre (también al crear); y, con la cabecera grabada, Pedidos (en vez de las órdenes de compra), Anticipos (los comprobantes con FLG_ANTICIPO se aplican a la factura) y, en las notas de crédito o
+      débito (FLG_DEVOLUCION o FLG_CARGO), la ficha Factura afectada.
+    · El número lo asigna la EMISIÓN (serie y correlativo de la sucursal) y el XML lo genera y firma el sistema al emitir y se envía a SUNAT: aquí no se escribe el número ni se sube ningún XML.
+    · Los botones de flujo (emitir, XML, enviar a SUNAT, CDR, PDF, nota y anular) son los del menú con FLG_DIALOG; se reconocen por DES_METODO y se deshabilitan cuando el estado no los admite.
+*@
+<style>
+    .rv-importes .mud-input-slot { text-align: right; }
+</style>
+<div class="documento-logistica">
+    @if (_cabeceraOculta)
+    {
+        <div class="d-flex align-center gap-2 mb-2 flex-wrap" data-panel="barra-cabecera">
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.UnfoldMore" OnClick="@(() => _cabeceraOculta = false)" data-accion="mostrar-cabecera">Mostrar cabecera</MudButton>
+            <MudChip T="string" Size="Size.Small" Style="@Estilo" data-estado="@_cab.COD_ESTADO_ALIAS">@NombreEstado</MudChip>
+            <EstadoEtiqueta Texto="@(_cab.DES_ESTADO_PAGO is null ? null : "Pago: " + _cab.DES_ESTADO_PAGO)" ColorFondo="@_cab.DES_BACKCOLOR_PAGO" ColorTexto="@_cab.DES_FORECOLOR_PAGO" MostrarVacio="false" data-estado-pago="@_cab.COD_ESTADO_ALIAS_PAGO" />
+            <EstadoEtiqueta Texto="@(_cab.DES_ESTADO_CONCILIACION is null ? null : "Conciliación: " + _cab.DES_ESTADO_CONCILIACION)" ColorFondo="@_cab.DES_BACKCOLOR_CONCILIACION" ColorTexto="@_cab.DES_FORECOLOR_CONCILIACION" MostrarVacio="false" data-estado-conciliacion="@_cab.COD_ESTADO_ALIAS_CONCILIACION" />
+            <span class="mono" data-campo="resumen-cabecera">@_m.COD_TIPO_COMPROBANTE_PAGO @(string.IsNullOrEmpty(_cab.NUM_COMPROBANTE_PAGO) ? "(borrador)" : _cab.NUM_COMPROBANTE_PAGO) · Total @((_cab.VAL_TOTAL ?? 0).ToString("N2", CultureInfo.InvariantCulture))</span>
+        </div>
+    }
+    <EditForm Context="formulario" Model="_m" OnValidSubmit="Submit">
+        <div style="@(_cabeceraOculta ? "display:none;" : null)" data-panel="cabecera">
+        <MudGrid Spacing="2">
+            <!-- ══════════════ PANEL IZQUIERDO: el comprobante ══════════════ -->
+            <MudItem xs="12" md="6">
+                <MudPaper Elevation="0" Class="pa-3" Style="border:1px solid var(--line);height:100%;">
+                    <MudGrid Spacing="2">
+                        <MudItem xs="12" md="5">
+                            <AriaCombo TItem="ComboboxItem" Items="TiposOperacion" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)"
+                                       Value="@_m.COD_TIPO_OPERACION" ValueChanged="CambiarTipoOperacion"
+                                       Label="Tipo de operación" Obligatorio="true" Disabled="@(_soloLectura || _tienePedidos)" Class="mb-3" />
+                        </MudItem>
+                        <MudItem xs="12" md="4">
+                            <AriaCombo TItem="ComboboxItem" Items="TiposComprobante" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)"
+                                       Value="@_m.COD_TIPO_COMPROBANTE_PAGO" ValueChanged="@(v => _m.COD_TIPO_COMPROBANTE_PAGO = v ?? "")"
+                                       Label="Tipo de comprobante" Obligatorio="true" Disabled="@_soloLectura" Class="mb-3" />
+                        </MudItem>
+                        <MudItem xs="12" md="3">
+                            <MudTextField Variant="Variant.Outlined" T="string" Value="@(string.IsNullOrEmpty(_cab.NUM_COMPROBANTE_PAGO) ? "(se asigna al emitir)" : _cab.NUM_COMPROBANTE_PAGO)" ReadOnly="true" Disabled="true" Label="Serie - número" Class="mb-3" data-campo="numero-comprobante" />
+                        </MudItem>
+                        <MudItem xs="12" md="8">
+                            <AriaCombo @key="_claveCliente" TItem="ComboboxItem" Items="_clienteItems" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)"
+                                       Value="@(_m.COD_ENTIDAD == 0 ? null : _m.COD_ENTIDAD.ToString("0"))" ValueChanged="ElegirCliente"
+                                       SearchFunc="BuscarCliente" MinCharacters="2" TextoInicial="@_textoCliente"
+                                       Label="Cliente (nombre o documento)" Obligatorio="true" Disabled="@(_soloLectura || _tienePedidos)" Class="mb-3" />
+                        </MudItem>
+                        <MudItem xs="12" md="4">
+                            <MudTextField Variant="Variant.Outlined" T="string" Value="@_documentoCliente" ReadOnly="true" Disabled="true" Label="RUC / documento" Class="mb-3" />
+                        </MudItem>
+                        <MudItem xs="6" md="4">
+                            <MudDatePicker Variant="Variant.Outlined" Label="Fecha de emisión" @bind-Date="_m.FEC_COMPROBANTE_PAGO" Editable="true" Required="true" Disabled="@_soloLectura" Class="mb-3"
+                                           DateFormat="dd/MM/yyyy" Mask="@(new DateMask("dd/MM/yyyy"))" data-campo="fecha-emision" />
+                        </MudItem>
+                        <MudItem xs="6" md="4">
+                            <MudDatePicker Variant="Variant.Outlined" Label="Fecha de vencimiento" @bind-Date="_m.FEC_VENCIMIENTO" Editable="true" Disabled="@_soloLectura" Class="mb-3"
+                                           DateFormat="dd/MM/yyyy" Mask="@(new DateMask("dd/MM/yyyy"))" data-campo="fecha-vencimiento" />
+                        </MudItem>
+                        <MudItem xs="12" md="4">
+                            <MudDatePicker Variant="Variant.Outlined" Label="Fecha de recepción" @bind-Date="_m.FEC_RECEPCION" Editable="true" Disabled="@_soloLectura" Class="mb-3"
+                                           DateFormat="dd/MM/yyyy" Mask="@(new DateMask("dd/MM/yyyy"))" data-campo="fecha-recepcion" />
+                        </MudItem>
+                        @* Lo que habilita el tipo de operación. Los campos se ven siempre y se deshabilitan cuando el tipo no los admite (mismo criterio que Compras). *@
+                        <MudItem xs="12" md="4">
+                            <AriaCombo TItem="ComboboxItem" Items="_centrosCosto" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)"
+                                       Value="@_m.COD_CENTRO_COSTO_SOLICITANTE" ValueChanged="@(v => _m.COD_CENTRO_COSTO_SOLICITANTE = v)"
+                                       Label="Centro de costo solicitante" Disabled="@(_soloLectura || !_habilitaCentroCosto)" Class="mb-3" />
+                        </MudItem>
+                        <MudItem xs="12" md="4">
+                            <AriaCombo TItem="ComboboxItem" Items="_centrosCosto" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)"
+                                       Value="@_m.COD_CENTRO_COSTO_DESTINO" ValueChanged="@(v => _m.COD_CENTRO_COSTO_DESTINO = v)"
+                                       Label="Centro de costo destino" Disabled="@(_soloLectura || !_habilitaCentroCosto)" Class="mb-3" />
+                        </MudItem>
+                        <MudItem xs="12" md="4">
+                            <AriaCombo TItem="ComboboxItem" Items="_motivos" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)"
+                                       Value="@(_m.COD_MOTIVO?.ToString())" ValueChanged="@(v => _m.COD_MOTIVO = int.TryParse(v, out var n) ? n : null)"
+                                       Label="@(_tipo?.FLG_CARGO == true ? "Motivo del cargo" : "Motivo de la devolución")" Disabled="@(_soloLectura || !_habilitaMotivo)" Class="mb-3" />
+                        </MudItem>
+                        <MudItem xs="12" md="4">
+                            <AriaCombo TItem="ComboboxItem" Items="_proyectos" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)"
+                                       Value="@(_m.NUM_PROYECTO?.ToString())" ValueChanged="@(v => _m.NUM_PROYECTO = int.TryParse(v, out var n) ? n : null)"
+                                       Label="Proyecto" Disabled="@(_soloLectura || !_habilitaProyecto)" Class="mb-3" />
+                        </MudItem>
+                        <MudItem xs="6" md="4">
+                            <MudTextField Variant="Variant.Outlined" T="string" @bind-Value="_m.NUM_LOTE_CONTROL" MaxLength="30" Immediate="true"
+                                          Label="Lote de control" Disabled="@(_soloLectura || !_habilitaLote)" Class="mb-3" data-campo="lote" />
+                        </MudItem>
+                        <MudItem xs="6" md="4">
+                            <AriaCombo TItem="ComboboxItem" Items="_incoterms" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)"
+                                       Value="@_m.COD_INCOTERM" ValueChanged="@(v => _m.COD_INCOTERM = v)"
+                                       Label="Incoterm" Disabled="@(_soloLectura || !_habilitaComercioExterior)" Class="mb-3" />
+                        </MudItem>
+                        <MudItem xs="12" md="4">
+                            <MudTextField Variant="Variant.Outlined" T="string" @bind-Value="_m.COD_SUCURSAL" MaxLength="5" Immediate="true" Label="Sucursal (de ella sale la serie)" Disabled="@_soloLectura" Class="mb-3" data-campo="sucursal" />
+                        </MudItem>
+                        <MudItem xs="12">
+                            <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.UnfoldLess" OnClick="@(() => _cabeceraOculta = true)" data-accion="ocultar-cabecera">Ocultar cabecera</MudButton>
+                        </MudItem>
+                    </MudGrid>
+                </MudPaper>
+            </MudItem>
+            <!-- ══════════════ PANEL DERECHO: estado, pago y acciones ══════════════ -->
+            <MudItem xs="12" md="6">
+                <MudPaper Elevation="0" Class="pa-3 d-flex flex-column" Style="border:1px solid var(--line);height:100%;">
+                    <div class="d-flex align-center gap-2 mb-3 flex-wrap">
+                        <MudChip T="string" Size="Size.Medium" Style="@Estilo" data-estado="@_cab.COD_ESTADO_ALIAS">@NombreEstado</MudChip>
+                        <EstadoEtiqueta Size="Size.Medium" Texto="@(_cab.DES_ESTADO_PAGO is null ? null : "Pago: " + _cab.DES_ESTADO_PAGO)" ColorFondo="@_cab.DES_BACKCOLOR_PAGO" ColorTexto="@_cab.DES_FORECOLOR_PAGO" MostrarVacio="false" data-estado-pago="@_cab.COD_ESTADO_ALIAS_PAGO" />
+                        <EstadoEtiqueta Size="Size.Medium" Texto="@(_cab.DES_ESTADO_CONCILIACION is null ? null : "Conciliación: " + _cab.DES_ESTADO_CONCILIACION)" ColorFondo="@_cab.DES_BACKCOLOR_CONCILIACION" ColorTexto="@_cab.DES_FORECOLOR_CONCILIACION" MostrarVacio="false" data-estado-conciliacion="@_cab.COD_ESTADO_ALIAS_CONCILIACION" />
+                        @if (_tipo is not null && (_tipo.FLG_ANTICIPO || _esNotaTipo))
+                        {
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" data-clase="@(_tipo.FLG_ANTICIPO ? "anticipo" : "nota")">@(_tipo.FLG_ANTICIPO ? "Anticipo: se aplica luego a la factura real" : "Nota: corrige una factura (ficha Factura afectada)")</MudChip>
+                        }
+                        @if (_cabeceraGrabada)
+                        {
+                            <span class="mono" style="opacity:.7;">Registro N° <span data-campo="num-registro">@_num.ToString("0")</span></span>
+                        }
+                        else
+                        {
+                            <span class="mono" style="opacity:.7;">Registro N° (automático)</span>
+                        }
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(_cab.DES_JUSTIFICACION))
+                    {
+                        <MudAlert Severity="Severity.Normal" Dense="true" Class="mb-3" data-campo="justificacion-registrada">Justificación: @_cab.DES_JUSTIFICACION</MudAlert>
+                    }
+                    <MudGrid Spacing="2" Class="rv-importes">
+                        <MudItem xs="6" md="3">
+                            <AriaCombo TItem="ComboboxItem" Items="Combo(Combos.MONEDAS)" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)"
+                                       Value="@_m.COD_MONEDA" ValueChanged="@(v => _m.COD_MONEDA = v)" Label="Moneda" Disabled="@_soloLectura" Class="mb-3" />
+                        </MudItem>
+                        <MudItem xs="6" md="3">
+                            <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_m.FAC_TIPO_CAMBIO" Min="0" Format="0.######" Label="Tipo de cambio" Disabled="@_soloLectura" Class="mb-3" HideSpinButtons="true" Culture="@CultureInfo.InvariantCulture" data-campo="tipo-cambio" />
+                        </MudItem>
+                        <MudItem xs="6" md="3">
+                            <AriaCombo TItem="ComboboxItem" Items="Combo(Combos.FORMAS_PAGO)" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)"
+                                       Value="@_m.COD_FORMA_PAGO" ValueChanged="@(v => _m.COD_FORMA_PAGO = v)" Label="Forma de pago" Disabled="@(_soloLectura || _esNota)" Class="mb-3" />
+                        </MudItem>
+                        <MudItem xs="6" md="3">
+                            <AriaCombo TItem="ComboboxItem" Items="Combo(Combos.CONDICIONES_PAGO)" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)"
+                                       Value="@_m.COD_CONDICION_PAGO" ValueChanged="@(v => _m.COD_CONDICION_PAGO = v)" Label="Condición de pago" Disabled="@(_soloLectura || _esNota)" Class="mb-3" />
+                        </MudItem>
+                        @* Descuento de la cabecera: el tipo elegido trae la tasa, que no se tipea (igual que en Compras). *@
+                        <MudItem xs="12" md="6">
+                            <AriaCombo TItem="ComboboxItem" Items="TiposDescuentoItems" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)"
+                                       Value="@(_m.COD_TIPO_DESCUENTO?.ToString())" ValueChanged="CambiarTipoDescuento" Label="Tipo de descuento" Disabled="@_soloLectura" Class="mb-3" />
+                        </MudItem>
+                        <MudItem xs="12" md="6">
+                            <MudNumericField Variant="Variant.Outlined" T="decimal?" Value="_m.TAS_DESCUENTO" ReadOnly="true" Label="Tasa de descuento (%)" Format="0.###" Disabled="true" Class="mb-3" Culture="@CultureInfo.InvariantCulture" data-campo="tasa-descuento" />
+                        </MudItem>
+                        <MudItem xs="12">
+                            <MudTextField Variant="Variant.Outlined" T="string" @bind-Value="_m.DES_OBSERVACION" MaxLength="500" Lines="2" Immediate="true" Label="Observación" Disabled="@_soloLectura" Class="mb-3" data-campo="observacion" />
+                        </MudItem>
+                    </MudGrid>
+                    <MudSpacer />
+                    <div class="d-flex align-center gap-2 mt-4 flex-wrap">
+                        <MudSpacer />
+                        @if (_cabeceraGrabada && !string.IsNullOrWhiteSpace(CodAplicacion))
+                        {
+                            <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion"
+                                             Zona="@AccionesBotones.ZonaBotones.Dialog" OnAccion="OnAccionDialog" Fila="@_cab"
+                                             MotivoDeshabilitar="@(b => RegistroVentaFlujo.Motivo(b.DES_METODO, _cab.COD_ESTADO_ALIAS))" />
+                            <div style="width:1px;align-self:stretch;background:var(--line);margin:0 4px;"></div>
+                        }
+                        <MudButton StartIcon="@Icons.Material.Filled.Close" OnClick="Cerrar" Disabled="_saving" Variant="Variant.Filled" Style="@EstilosBoton.Cancelar" data-accion="cerrar">Cerrar</MudButton>
+                        @if (!_soloLectura)
+                        {
+                            <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Save" Disabled="_saving" data-accion="guardar">
+                                @(_cabeceraGrabada ? "Guardar cambios" : "Crear borrador")
+                            </MudButton>
+                        }
+                    </div>
+                </MudPaper>
+            </MudItem>
+        </MudGrid>
+        </div>
+    </EditForm>
+    @* Los conceptos (subtotal, IGV, total...) los calcula el estándar al registrar las líneas, con la matriz del tipo de operación: aquí solo se ven, a la derecha de las líneas. *@
+    @{
+        RenderFragment panelCalculo = @<div data-panel="calculo" data-resizable-grid="registro-venta-detalle" data-cols-key="registro-venta-calculo" style="flex:1 1 200px;min-width:0;">
+            <MudDataGrid T="ComercialRegistroVentaConcepto" Items="_conceptos" Dense="true" Hover="true" Striped="true" ReadOnly="true" Height="@AltoGrilla" FixedHeader="true" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica">
+                <Columns>
+                    <TemplateColumn Title="Concepto" Sortable="false">
+                        <CellTemplate><span data-concepto="@context.Item.COD_TIPO_VALOR_CALCULO">@(string.IsNullOrWhiteSpace(context.Item.DES_TIPO_VALOR_CALCULO) ? context.Item.COD_TIPO_VALOR_CALCULO : context.Item.DES_TIPO_VALOR_CALCULO)</span></CellTemplate>
+                    </TemplateColumn>
+                    <TemplateColumn Title="Tasa" Sortable="false" Width="60px" CellStyle="text-align:right;" HeaderStyle="text-align:right;">
+                        <CellTemplate><span class="mono">@(context.Item.TAS_IMPUESTO?.ToString("N2", CultureInfo.InvariantCulture))</span></CellTemplate>
+                    </TemplateColumn>
+                    <TemplateColumn Title="Valor" Sortable="false" Width="90px" CellStyle="text-align:right;" HeaderStyle="text-align:right;">
+                        <CellTemplate><span class="mono" data-valor="@context.Item.COD_TIPO_VALOR_CALCULO">@(context.Item.VAL_CALCULO?.ToString("N2", CultureInfo.InvariantCulture) ?? "—")</span></CellTemplate>
+                    </TemplateColumn>
+                </Columns>
+                <NoRecordsContent>
+                    <MudText Class="pa-4 mono" Style="opacity:.5;font-size:.8rem;" data-aviso="@(_cabeceraGrabada ? null : "calculo-pendiente")">
+                        @(_cabeceraGrabada ? "Este tipo de operación no tiene conceptos de cálculo configurados (Tipos de operación, cálculo): el total es la suma de las líneas." : "Se calculan al registrar las líneas.")
+                    </MudText>
+                </NoRecordsContent>
+                <PagerContent><MudDataGridPager T="ComercialRegistroVentaConcepto" /></PagerContent>
+            </MudDataGrid>
+            <div class="d-flex align-center gap-4 mt-2 mono" style="font-size:.82rem;opacity:.7;">
+                <span>Conceptos <b>@_conceptos.Count</b></span>
+                <MudSpacer />
+                <span>Total del comprobante <b data-campo="total" style="opacity:1;">@((_cab.VAL_TOTAL ?? 0).ToString("N2", CultureInfo.InvariantCulture)) @_cab.COD_MONEDA</b></span>
+            </div>
+        </div>;
+        RenderFragment gridLineas = @<MudDataGrid T="ComercialRegistroVentaLinea" Items="@VisiblesLin" Dense="true" Hover="true" Striped="true" Height="@AltoGrilla" FixedHeader="true" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica">
+            <Columns>
+            @foreach (var (col, titulo, ancho) in _colsLin)
+            {
+                var c = col;
+                <TemplateColumn Sortable="false" Title="@titulo" Width="@ancho">
+                    <HeaderTemplate>
+                        <div class="d-flex align-center gap-1"><EncabezadoOrdenable Texto="@titulo" Activo="@(_ordenColLin == c)" Ascendente="_ordenAscLin" OnClick="@(() => ToggleOrdenLin(c))" />
+                            <FiltroExcelColumna T="ComercialRegistroVentaLinea" ItemsBase="@BaseLin(c)" ValorDe="@(x => ValorLin(x, c))"
+                                                ValoresActivos="_filtrosLin.GetValueOrDefault(c)" ValoresActivosChanged="@(v => FiltroLin(c, v))" />
+                        </div>
+                    </HeaderTemplate>
+                    <CellTemplate>@switch (c)
+                    {
+                        case 6: <span style="display:block;text-align:right;">@ValorLin(context.Item, c)</span> break;
+                        default: @ValorLin(context.Item, c) break;
+                    }</CellTemplate>
+                </TemplateColumn>
+            }
+
+                <TemplateColumn Title="" Sortable="false">
+                    <CellTemplate>
+                        @{ var ln = context.Item; }
+                        @if (!_soloLectura)
+                        {
+                            <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small" OnClick="@(() => EditarLinea(ln))" title="Modificar la línea" data-accion="linea-editar" data-linea="@ln.NUM_SECUENCIA" />
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => EliminarLinea(ln))" title="Quitar la línea" data-accion="linea-eliminar" data-linea="@ln.NUM_SECUENCIA" />
+                        }
+                    </CellTemplate>
+                </TemplateColumn>
+            </Columns>
+            <NoRecordsContent><MudText Class="pa-6 mono" Style="opacity:.5;" data-vacio="lineas">Sin líneas.@(_pedidos.Count > 0 && !_soloLectura ? " Usa «Traer de los pedidos» para pasar las de los pedidos asociados." : "")</MudText></NoRecordsContent>
+            <PagerContent><MudDataGridPager T="ComercialRegistroVentaLinea" /></PagerContent>
+        </MudDataGrid>;
+    }
+    @* ── Lo que cuelga del comprobante ── *@
+    <MudPaper Elevation="0" Class="mt-4 pa-3" Style="border:1px solid var(--line);">
+        @if (!_cabeceraGrabada)
+        {
+            @* Las líneas se ven desde el principio (como en Compras); se cargan cuando el borrador está creado: todo cuelga del NUM_REGISTRO, que lo genera la base. *@
+            <div class="d-flex gap-3" style="flex-wrap:wrap;align-items:flex-start;">
+                <div data-resizable-grid="registro-venta-detalle-nuevo" style="position:relative;flex:4 1 480px;min-width:0;">
+                    <MudText Class="mono mb-2" Style="opacity:.6;" data-aviso="detalle-bloqueado">Crea el borrador para cargar las líneas y asociar pedidos o anticipos.</MudText>
+                    @gridLineas
+                </div>
+                @panelCalculo
+            </div>
+        }
+        else
+        {
+            <MudTabs Elevation="0" Rounded="true" PanelClass="pt-3" KeepPanelsAlive="true" @bind-ActivePanelIndex="_tabDetalle">
+                <MudTabPanel Text="@($"Líneas ({_lineas.Count})")" Icon="@Icons.Material.Filled.ListAlt">
+                    <div class="d-flex align-center gap-2 mb-2 flex-wrap">
+                        @if (!_soloLectura)
+                        {
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.Add" OnClick="@(() => EditarLinea(null))" data-accion="linea-nueva">Agregar línea</MudButton>
+                            @if (!_esNotaTipo)
+                            {
+                                <MudTooltip Text="@(_pedidos.Count == 0 ? "Primero asocia los pedidos en la pestaña Pedidos." : "Pasa al detalle las líneas de los pedidos asociados.")">
+                                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.PlaylistAdd" OnClick="TraerLineas" Disabled="@(_pedidos.Count == 0)" data-accion="traer-lineas">Traer de los pedidos</MudButton>
+                                </MudTooltip>
+                            }
+                        }
+                        <MudSpacer />
+                        <GridClearFiltersButton OnClear="LimpiarFiltrosLin" HasFilters="@HayFiltrosLin" />
+                        <span class="mono" style="opacity:.75;" data-campo="suma-lineas">Σ líneas: @_sumaLineas.ToString("N2", CultureInfo.InvariantCulture)</span>
+                    </div>
+                    <div class="d-flex gap-3" style="flex-wrap:wrap;align-items:flex-start;">
+                        <div data-resizable-grid="registro-venta-detalle" style="position:relative;flex:4 1 480px;min-width:0;">
+                            @gridLineas
+                            <div class="grid-resize-handle"></div>
+                        </div>
+                        @panelCalculo
+                    </div>
+                </MudTabPanel>
+                @* Guías de remisión: ítems de las salidas de almacén del cliente (script 210); no aplica a notas ni anticipos. *@
+                @if (_admiteGuias)
+                {
+                    <MudTabPanel Text="Guías de remisión" Icon="@Icons.Material.Filled.LocalShipping">
+                        <ComercialRegistroVentaGuiasPanel NumRegistro="_num" SoloLectura="_soloLectura" OnCambio="@(async () => { _huboCambios = true; await CargarAsync(); })" />
+                    </MudTabPanel>
+                }
+                @if (_esNotaTipo)
+                {
+                    <MudTabPanel Text="Factura afectada" Icon="@Icons.Material.Filled.Receipt">
+                        <ComercialRegistroVentaFacturaAfectadaPanel NumRegistro="_num" Cabecera="_cab" SoloLectura="_soloLectura" EsDebito="@(_tipo?.FLG_CARGO == true || _sunat == 8)" LineasActuales="_lineas.Count"
+                                                                    OnCambio="@(async () => { _huboCambios = true; await CargarAsync(); })" />
+                    </MudTabPanel>
+                }
+                else
+                {
+                    <MudTabPanel Text="@($"Pedidos ({_pedidos.Count})")" Icon="@Icons.Material.Filled.ShoppingCart">
+                        <div class="d-flex align-center gap-2 mb-2">
+                            @if (!_soloLectura)
+                            {
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.AddLink" OnClick="AsociarPedidos" Disabled="@(_m.COD_ENTIDAD == 0)" data-accion="asociar-pedidos">Asociar pedidos</MudButton>
+                            }
+                            <span class="mono" style="opacity:.7;">Pedidos de venta del cliente</span>
+                        </div>
+                        <GridTabla T="ComercialRegistroVentaPedido" Items="_pedidos" Columnas="_columnas" Clave="registro-venta-pedidos" Altura="@AltoGrilla" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica" TextoVacio="Sin pedidos asociados.">
+                        </GridTabla>
+                    </MudTabPanel>
+                }
+                @* Anticipos: los comprobantes de un tipo de operación con FLG_ANTICIPO del cliente se aplican por su monto total a esta factura (scripts 95 y 207). *@
+                @if (_admiteAnticipos)
+                {
+                    <MudTabPanel Text="Anticipos" Icon="@Icons.Material.Filled.Payments">
+                        <ComercialRegistroVentaAnticiposPanel NumRegistro="_num" SoloLectura="_soloLectura" OnCambio="@(async () => { _huboCambios = true; await CargarAsync(); })" />
+                    </MudTabPanel>
+                }
+            </MudTabs>
+        }
+    </MudPaper>
+</div>
+
+@code {
+    private IReadOnlyList<GridColumna<ComercialRegistroVentaPedido>>? _columnasCache;
+    private IReadOnlyList<GridColumna<ComercialRegistroVentaPedido>> _columnas => _columnasCache ??= new List<GridColumna<ComercialRegistroVentaPedido>>
+    {
+            new() { Titulo = "Pedido", Ordenable = false, Filtrable = false, Celda = c => @<text><span class="mono">@c.NUM_PEDIDO_COMERCIAL.ToString("0")</span></text> },
+            new() { Titulo = "Tipo", Texto = x => Convert.ToString(x.DES_TIPO_OPERACION) ?? "", Orden = x => x.DES_TIPO_OPERACION },
+            new() { Titulo = "Descripción", Texto = x => Convert.ToString(x.DES_PEDIDO_COMERCIAL) ?? "", Orden = x => x.DES_PEDIDO_COMERCIAL },
+            new() { Titulo = "Fecha", Ordenable = false, Filtrable = false, Celda = c => @<text>@c.FEC_PEDIDO?.ToString("dd/MM/yyyy")</text> },
+            new() { Titulo = "Moneda", Texto = x => Convert.ToString(x.COD_MONEDA) ?? "", Orden = x => x.COD_MONEDA },
+            new() { Titulo = "Total", Ordenable = false, Filtrable = false, Celda = c => @<text>@c.VAL_TOTAL?.ToString("N2")</text>, Alineacion = GridAlineacion.Derecha },
+            new() { Titulo = "Estado", Texto = x => Convert.ToString(x.DES_ESTADO) ?? "", Orden = x => x.DES_ESTADO },
+            new() { Titulo = "Líneas vinculadas", Texto = x => Convert.ToString(x.NUM_LINEAS_VINCULADAS) ?? "", Orden = x => x.NUM_LINEAS_VINCULADAS, Alineacion = GridAlineacion.Derecha },
+            new() { Titulo = "", Ordenable = false, Filtrable = false, Celda = c => @<text>@{ var pd = c; }
+                                        @if (!_soloLectura)
+                                        {
+                                            <MudIconButton Icon="@Icons.Material.Filled.LinkOff" Size="Size.Small" Color="Color.Error" OnClick="@(() => Desasociar(pd))" title="Quitar el pedido del comprobante" data-accion="desasociar" data-pedido="@pd.NUM_PEDIDO_COMERCIAL.ToString("0")" />
+                                        }</text> },
+    };
+    [Parameter] public ComercialRegistroVenta? Item { get; set; }
+    [Parameter] public CrudModo Modo { get; set; } = CrudModo.Create;
+    [Parameter] public ComercialRegistroVentaCombos Combos { get; set; } = new();
+    [Parameter] public string? CodTipoOperacionSugerido { get; set; }
+    [Parameter] public string? CodAplicacion { get; set; }
+    [Parameter] public string? CodOpcionAplicacion { get; set; }
+    [Parameter] public RegistroVentaFlujo? Flujo { get; set; }
+    [Parameter] public EventCallback<bool> OnCerrar { get; set; }
+    /// <summary>Pide a la lista que abra otro comprobante (la nota que se acaba de crear).</summary>
+    [Parameter] public EventCallback<decimal> OnAbrir { get; set; }
+
+    private decimal _num;
+    private ComercialRegistroVentaGuardar _m = new() { FEC_COMPROBANTE_PAGO = DateTime.Today };
+    private ComercialRegistroVenta _cab = new();
+    private List<ComercialRegistroVentaLinea> _lineas = new();
+    private List<ComercialRegistroVentaConcepto> _conceptos = new();
+    private List<ComercialRegistroVentaPedido> _pedidos = new();
+    private List<ComboboxItem> _clienteItems = new(), _centrosCosto = new(), _motivos = new(), _proyectos = new(), _incoterms = new(), _tiposComprobante = new();
+    private string? _documentoCliente, _desTipoDescuento;
+    private int _claveCliente, _tabDetalle;
+    private string? _textoCliente;
+    private int? _motivosTipoCargado;
+    private bool _saving, _huboCambios, _cabeceraOculta;
+    private bool _cabeceraGrabada => _num != 0;
+    private bool _tienePedidos => _pedidos.Count > 0;
+    private ComercialRvTipoOperacion? _tipo => Combos.TIPOS_OPERACION.FirstOrDefault(x => x.COD_TIPO_OPERACION == _m.COD_TIPO_OPERACION);
+    private int? _sunat => Combos.TIPOS_COMPROBANTE.FirstOrDefault(x => x.COD_TIPO_COMPROBANTE_PAGO == _m.COD_TIPO_COMPROBANTE_PAGO)?.COD_COMPROBANTE_PAGO_SUNAT;
+    /// <summary>Nota de crédito o de débito: el tipo de operación es de devolución o de cargo (o el comprobante es de tipo nota): lleva la ficha Factura afectada y no pedidos.</summary>
+    private bool _esNotaTipo => _tipo is { } t && (t.FLG_DEVOLUCION || t.FLG_CARGO || t.FLG_INCIDENCIA_PRODUCTO) || _sunat is 7 or 8 || _cab.NUM_REGISTRO_ORIGEN is not null;
+    private bool _esNota => _esNotaTipo;
+    /// <summary>Un anticipo, una nota o un tipo de devolución/cargo no admiten anticipos: se aplican a la factura real.</summary>
+    private bool _admiteGuias => _tipo is not null && !_tipo.FLG_ANTICIPO && !_esNotaTipo;
+    private bool _admiteAnticipos => _tipo is not null && !_tipo.FLG_ANTICIPO && !_esNotaTipo;
+    private bool _habilitaCentroCosto => _tipo?.FLG_CENTRO_COSTO == true;
+    private bool _habilitaProyecto => _tipo?.FLG_PROYECTO == true;
+    private bool _habilitaLote => _tipo?.FLG_LOTE_CONTROL == true;
+    private bool _habilitaComercioExterior => _tipo?.FLG_COMERCIO_EXTERIOR == true;
+    private bool _habilitaMotivo => _tipo is { } t && (t.FLG_DEVOLUCION || t.FLG_CARGO);
+    private bool _soloLectura => Modo == CrudModo.Read || (_cabeceraGrabada && _cab.COD_ESTADO_ALIAS != "BOR");
+    private decimal _sumaLineas => _lineas.Sum(l => l.VAL_TOTAL ?? 0);
+    private string AltoGrilla => _cabeceraOculta ? "max(240px, calc(100vh - 360px))" : "320px";
+    /// <summary>El estado inicial es el estado por defecto del tipo de estado de ventas (en tu base "Registrado"); el SQL lo entrega con el alias BOR (script 209).</summary>
+    private ComercialRvEstado? _estadoInicial => Combos.ESTADOS.FirstOrDefault(e => e.COD_ESTADO_ALIAS == "BOR");
+    private string NombreEstado => !string.IsNullOrWhiteSpace(_cab.DES_ESTADO) ? _cab.DES_ESTADO! : _estadoInicial?.DES_ESTADO ?? "Borrador";
+    private string Estilo
+    {
+        get
+        {
+            var fondo = !string.IsNullOrWhiteSpace(_cab.DES_BACKCOLOR) ? _cab.DES_BACKCOLOR : _cabeceraGrabada ? null : _estadoInicial?.DES_BACKCOLOR;
+            var letra = !string.IsNullOrWhiteSpace(_cab.DES_FORECOLOR) ? _cab.DES_FORECOLOR : _cabeceraGrabada ? null : _estadoInicial?.DES_FORECOLOR;
+            return $"background:{(string.IsNullOrWhiteSpace(fondo) ? "#64748b" : fondo)};color:{(string.IsNullOrWhiteSpace(letra) ? "#fff" : letra)};";
+        }
+    }
+
+    private List<ComboboxItem> TiposOperacion => Combos.TIPOS_OPERACION.Select(t => new ComboboxItem { Id = t.COD_TIPO_OPERACION, Texto = t.DES_TIPO_OPERACION ?? t.COD_TIPO_OPERACION }).ToList();
+    private List<ComboboxItem> TiposComprobante => _tiposComprobante;
+    private static List<ComboboxItem> Combo(List<ComercialRvCombo> l) => l.Select(x => new ComboboxItem { Id = x.Id ?? "", Texto = x.Texto ?? x.Id ?? "" }).ToList();
+    private List<ComboboxItem> TiposDescuentoItems
+    {
+        get
+        {
+            var l = Combos.TIPOS_DESCUENTO.Select(t => new ComboboxItem { Id = t.COD_TIPO_DESCUENTO.ToString(), Texto = $"{t.DES_TIPO_DESCUENTO}" }).ToList();
+            if (_m.COD_TIPO_DESCUENTO is { } c && l.All(t => t.Id != c.ToString())) l.Add(new ComboboxItem { Id = c.ToString(), Texto = _desTipoDescuento ?? c.ToString() });
+            return l;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _incoterms = Combo(Combos.INCOTERMS); _proyectos = Combo(Combos.PROYECTOS);
+        if (Item is not null) { _num = Item.NUM_REGISTRO; await CargarAsync(); }
+        else
+        {
+            _m.COD_TIPO_OPERACION = !string.IsNullOrWhiteSpace(CodTipoOperacionSugerido) ? CodTipoOperacionSugerido! : Combos.TIPOS_OPERACION.FirstOrDefault()?.COD_TIPO_OPERACION ?? "";
+            AplicarTipoOperacion(false);
+            await CargarMotivosAsync(true);
+        }
+        await CargarCentrosCostoAsync();
+    }
+
+    /// <summary>Los tipos de comprobante del tipo de operación; si no tiene ninguno propio, todos. Y limpia lo que el tipo no habilita.</summary>
+    private void AplicarTipoOperacion(bool limpiarCampos)
+    {
+        var propios = Combos.TIPOS_COMPROBANTE_POR_OPERACION.Where(t => t.COD_TIPO_OPERACION == _m.COD_TIPO_OPERACION).ToList();
+        var origen = propios.Count > 0 ? propios : Combos.TIPOS_COMPROBANTE;
+        _tiposComprobante = origen.Select(t => new ComboboxItem { Id = t.COD_TIPO_COMPROBANTE_PAGO, Texto = t.DES_TIPO_COMPROBANTE_PAGO ?? t.COD_TIPO_COMPROBANTE_PAGO }).DistinctBy(x => x.Id).ToList();
+        if (!string.IsNullOrWhiteSpace(_m.COD_TIPO_COMPROBANTE_PAGO) && _tiposComprobante.All(t => t.Id != _m.COD_TIPO_COMPROBANTE_PAGO)) _m.COD_TIPO_COMPROBANTE_PAGO = "";
+        if (string.IsNullOrWhiteSpace(_m.COD_TIPO_COMPROBANTE_PAGO) && _tiposComprobante.Count == 1) _m.COD_TIPO_COMPROBANTE_PAGO = _tiposComprobante[0].Id;
+        if (limpiarCampos) LimpiarCamposQueNoAplican();
+    }
+
+    /// <summary>Pone en null lo que el tipo de operación no habilita, antes de grabar: un valor que quedó de otro tipo no debe viajar.</summary>
+    private void LimpiarCamposQueNoAplican()
+    {
+        if (!_habilitaCentroCosto) { _m.COD_CENTRO_COSTO_SOLICITANTE = null; _m.COD_CENTRO_COSTO_DESTINO = null; }
+        if (!_habilitaProyecto) _m.NUM_PROYECTO = null;
+        if (!_habilitaLote) _m.NUM_LOTE_CONTROL = null;
+        if (!_habilitaComercioExterior) _m.COD_INCOTERM = null;
+        if (!_habilitaMotivo) _m.COD_MOTIVO = null;
+    }
+
+    /// <summary>Carga los motivos del tipo de motivo del tipo de operación (si el motivo está habilitado) y, sin motivo, propone el por defecto.</summary>
+    private async Task CargarMotivosAsync(bool proponerDefecto)
+    {
+        var t = _habilitaMotivo ? _tipo?.COD_TIPO_MOTIVO : null;
+        if (t is null) { _motivos = new(); _motivosTipoCargado = null; return; }
+        if (_motivosTipoCargado != t)
+        {
+            var l = await Http.SafeGetAsync<List<Motivo>>($"{ApiRoutes.Estandar.MotivosPorTipo}/{t}") ?? new();
+            _motivos = l.Where(m => m.COD_MOTIVO is not null).Select(m => new ComboboxItem { Id = m.COD_MOTIVO!.Value.ToString(), Texto = m.DES_MOTIVO ?? m.COD_MOTIVO.ToString()! }).ToList();
+            _motivosTipoCargado = t;
+        }
+        if (_m.COD_MOTIVO is { } mo && _motivos.All(x => x.Id != mo.ToString())) _m.COD_MOTIVO = null;
+        if (proponerDefecto && _m.COD_MOTIVO is null) _m.COD_MOTIVO = _tipo?.COD_MOTIVO_DEFAULT;
+    }
+
+    private async Task CargarCentrosCostoAsync()
+    {
+        try { _centrosCosto = (await Http.GetFromJsonAsync<ApiResponse<List<ComboboxItem>>>($"{ApiRoutes.Contabilidad.CentrosCosto}/combobox"))?.Data ?? new(); }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialRegistroVentaPanel), nameof(CargarCentrosCostoAsync)); }
+    }
+
+    private async Task CambiarTipoOperacion(string? v)
+    {
+        _m.COD_TIPO_OPERACION = v ?? "";
+        AplicarTipoOperacion(true);
+        await CargarMotivosAsync(true);
+    }
+
+    /// <summary>Al elegir el tipo de descuento la tasa es la del tipo (no se tipea); sin tipo no hay descuento.</summary>
+    private void CambiarTipoDescuento(string? valor)
+    {
+        var tipo = int.TryParse(valor, out var n) ? Combos.TIPOS_DESCUENTO.FirstOrDefault(x => x.COD_TIPO_DESCUENTO == n) : null;
+        _m.COD_TIPO_DESCUENTO = tipo?.COD_TIPO_DESCUENTO;
+        _desTipoDescuento = tipo?.DES_TIPO_DESCUENTO;
+        _m.TAS_DESCUENTO = tipo?.TAS_DESCUENTO;
+    }
+
+    private async Task CargarAsync()
+    {
+        var d = await Http.SafeGetAsync<ComercialRegistroVentaDocumento>($"{ApiRoutes.Comercial.RegistroVentas}/{_num:0}");
+        if (d is null) return;
+        _cab = d.Cabecera; _lineas = d.Lineas; _conceptos = d.Conceptos;
+        _m = new ComercialRegistroVentaGuardar
+        {
+            NUM_REGISTRO = _num, COD_TIPO_OPERACION = _cab.COD_TIPO_OPERACION ?? "", COD_ENTIDAD = _cab.COD_ENTIDAD ?? 0, COD_TIPO_COMPROBANTE_PAGO = _cab.COD_TIPO_COMPROBANTE_PAGO ?? "",
+            FEC_COMPROBANTE_PAGO = _cab.FEC_COMPROBANTE_PAGO, FEC_VENCIMIENTO = _cab.FEC_VENCIMIENTO, COD_SUCURSAL = _cab.COD_SUCURSAL, COD_MONEDA = _cab.COD_MONEDA,
+            COD_FORMA_PAGO = _cab.COD_FORMA_PAGO, COD_CONDICION_PAGO = _cab.COD_CONDICION_PAGO, FAC_TIPO_CAMBIO = _cab.FAC_TIPO_CAMBIO, TAS_DESCUENTO = _cab.TAS_DESCUENTO, DES_OBSERVACION = _cab.DES_OBSERVACION,
+            FEC_RECEPCION = _cab.FEC_RECEPCION, COD_CENTRO_COSTO_SOLICITANTE = _cab.COD_CENTRO_COSTO_SOLICITANTE, COD_CENTRO_COSTO_DESTINO = _cab.COD_CENTRO_COSTO_DESTINO, COD_MOTIVO = _cab.COD_MOTIVO,
+            NUM_PROYECTO = _cab.NUM_PROYECTO, NUM_LOTE_CONTROL = _cab.NUM_LOTE_CONTROL, COD_INCOTERM = _cab.COD_INCOTERM, COD_TIPO_DESCUENTO = _cab.COD_TIPO_DESCUENTO
+        };
+        AplicarTipoOperacion(false);
+        await CargarMotivosAsync(false);
+        _documentoCliente = _cab.NUM_DOCUMENTO_IDENTIDAD;
+        _clienteItems = new() { new ComboboxItem { Id = (_cab.COD_ENTIDAD ?? 0).ToString("0"), Texto = $"{_cab.DES_ENTIDAD} - {_cab.NUM_DOCUMENTO_IDENTIDAD}" } };
+        _textoCliente = _cab.COD_ENTIDAD is null or 0 ? null : $"{_cab.DES_ENTIDAD} - {_cab.NUM_DOCUMENTO_IDENTIDAD}";
+        _claveCliente++;
+        _pedidos = await Http.SafeGetAsync<List<ComercialRegistroVentaPedido>>($"{ApiRoutes.Comercial.RegistroVentas}/{_num:0}/pedidos") ?? new();
+    }
+
+    private Task ElegirCliente(string? v)
+    {
+        _m.COD_ENTIDAD = decimal.TryParse(v, out var n) ? n : 0;
+        var elegido = _clienteItems.FirstOrDefault(c => c.Id == v);
+        _textoCliente = elegido?.Texto;
+        _documentoCliente = elegido?.Texto?.Split(" - ").LastOrDefault();
+        return Task.CompletedTask;
+    }
+
+    private async Task<IEnumerable<ComboboxItem>> BuscarCliente(string? texto, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(texto) || texto.Trim().Length < 2) return Enumerable.Empty<ComboboxItem>();
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<ComercialRvBusqueda>>>($"{ApiRoutes.Comercial.RegistroVentas}/clientes?search={Uri.EscapeDataString(texto.Trim())}", ct);
+            _clienteItems = (r?.Data ?? new()).Select(x => new ComboboxItem { Id = x.Id, Texto = x.Texto }).ToList();
+            return _clienteItems;
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialRegistroVentaPanel), nameof(BuscarCliente)); return Enumerable.Empty<ComboboxItem>(); }
+    }
+
+    private async Task Submit()
+    {
+        if (string.IsNullOrWhiteSpace(_m.COD_TIPO_OPERACION) || string.IsNullOrWhiteSpace(_m.COD_TIPO_COMPROBANTE_PAGO) || _m.COD_ENTIDAD == 0)
+        { await ErrorDialogHelper.MostrarAvisoAsync("Indica el tipo de operación, el tipo de comprobante y el cliente.", DialogService, nameof(ComercialRegistroVentaPanel)); return; }
+        LimpiarCamposQueNoAplican();
+        _saving = true;
+        try
+        {
+            _m.NUM_REGISTRO = _cabeceraGrabada ? _num : null;
+            var resp = _cabeceraGrabada ? await Http.PutAsJsonAsync(ApiRoutes.Comercial.RegistroVentas, _m) : await Http.PostAsJsonAsync(ApiRoutes.Comercial.RegistroVentas, _m);
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ComercialRegistroVentaPanel), nameof(Submit)); return; }
+            var r = await resp.Content.ReadFromJsonAsync<ApiResponse<decimal>>();
+            var eraNuevo = !_cabeceraGrabada;
+            _num = r?.Data is > 0 ? r.Data : _num;
+            _huboCambios = true;
+            Snackbar.Add(eraNuevo ? "Borrador creado. Ahora carga las líneas." : "Cambios guardados.", Severity.Success);
+            await CargarAsync();
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task EditarLinea(ComercialRegistroVentaLinea? l)
+    {
+        var dlg = await DialogService.ShowAsync<ComercialRegistroVentaLineaDialog>("", new DialogParameters { ["NumRegistro"] = _num, ["Linea"] = l },
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        if ((await dlg.Result) is { Canceled: false }) { _huboCambios = true; await CargarAsync(); }
+    }
+
+    private async Task EliminarLinea(ComercialRegistroVentaLinea l)
+    {
+        var resp = await Http.DeleteAsync($"{ApiRoutes.Comercial.RegistroVentas}/{_num:0}/lineas/{l.NUM_SECUENCIA}");
+        if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ComercialRegistroVentaPanel), nameof(EliminarLinea), "No se pudo quitar la línea"); return; }
+        _huboCambios = true; await CargarAsync();
+    }
+
+    private async Task AsociarPedidos()
+    {
+        var dlg = await DialogService.ShowAsync<ComercialRegistroVentaPedidosDialog>("", new DialogParameters { ["NumRegistro"] = _num },
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        var res = await dlg.Result;
+        if (res is { Canceled: false } && res.Data is true) { _huboCambios = true; await CargarAsync(); }
+    }
+
+    private async Task Desasociar(ComercialRegistroVentaPedido p)
+    {
+        var resp = await Http.DeleteAsync($"{ApiRoutes.Comercial.RegistroVentas}/{_num:0}/pedidos/{p.COD_CLASE_OPERACION}/{p.COD_TIPO_OPERACION}/{p.NUM_PEDIDO_COMERCIAL:0}");
+        if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ComercialRegistroVentaPanel), nameof(Desasociar), "No se pudo quitar el pedido"); return; }
+        _huboCambios = true; await CargarAsync();
+    }
+
+    private async Task TraerLineas()
+    {
+        var dlg = await DialogService.ShowAsync<ComercialRegistroVentaTraerLineasDialog>("", new DialogParameters { ["NumRegistro"] = _num, ["LineasActuales"] = _lineas },
+            new DialogOptions { MaxWidth = MaxWidth.ExtraLarge, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        var res = await dlg.Result;
+        if (res is { Canceled: false }) { _huboCambios = true; await CargarAsync(); }
+    }
+
+    private async Task OnAccionDialog(BotonTreeviewItem b)
+    {
+        if (Flujo is null || !RegistroVentaFlujo.EsDeFlujo(b.DES_METODO)) return;
+        var (cambio, abrir) = await Flujo.EjecutarAsync(b.DES_METODO, _cab, Combos);
+        if (!cambio) return;
+        _huboCambios = true;
+        if (abrir is { } nueva) { await OnAbrir.InvokeAsync(nueva); return; }
+        await CargarAsync();
+    }
+
+    private Task Cerrar() => OnCerrar.InvokeAsync(_huboCambios);
+
+    
+    // ── estandar de grilla: ordenar, filtro tipo Excel y limpiar filtros (Lin)
+    private readonly Dictionary<int, HashSet<string>?> _filtrosLin = new();
+    private int? _ordenColLin;
+    private bool _ordenAscLin = true;
+    private static readonly (int, string, string)[] _colsLin = { (0, "N°", "70px"), (1, "Producto", ""), (2, "Cantidad", ""), (3, "Unidad", ""), (4, "Precio", ""), (5, "Desc. %", ""), (6, "Total", ""), (7, "Pedido", "") };
+    private static string ValorLin(ComercialRegistroVentaLinea x, int c) => c switch
+    {
+        0 => x.NUM_SECUENCIA.ToString(),
+        1 => (x.COD_PRODUCTO + " " + x.DES_PRODUCTO).Trim(),
+        2 => (x.CAN_PRODUCTO ?? 0).ToString("0.######", CultureInfo.InvariantCulture),
+        3 => x.COD_UNIDAD_MEDIDA ?? "",
+        4 => (x.PRE_UNITARIO ?? 0).ToString("0.00####", CultureInfo.InvariantCulture),
+        5 => (x.TAS_DESCUENTO ?? 0).ToString("0.##", CultureInfo.InvariantCulture),
+        6 => (x.VAL_TOTAL ?? 0).ToString("N2", CultureInfo.InvariantCulture),
+        7 => x.NUM_PEDIDO_COMERCIAL is { } p ? p.ToString("0") + "-" + x.NUM_SECUENCIA_PEDIDO_COMERCIAL : "sin pedido",
+        _ => ""
+    };
+    private static object ClaveLin(ComercialRegistroVentaLinea x, int c) => c switch
+    {
+        0 => (object)(x.NUM_SECUENCIA),
+        2 => (object)(x.CAN_PRODUCTO ?? 0),
+        4 => (object)(x.PRE_UNITARIO ?? 0),
+        5 => (object)(x.TAS_DESCUENTO ?? 0),
+        6 => (object)(x.VAL_TOTAL ?? 0),
+        _ => ValorLin(x, c)
+    };
+    private void ToggleOrdenLin(int c) { if (_ordenColLin == c) _ordenAscLin = !_ordenAscLin; else { _ordenColLin = c; _ordenAscLin = true; } StateHasChanged(); }
+    private List<ComercialRegistroVentaLinea> VisiblesLin
+    {
+        get
+        {
+            var l = AplicarLin(-1);
+            if (_ordenColLin is not int c) return l;
+            return (_ordenAscLin ? l.OrderBy(x => ClaveLin(x, c)) : l.OrderByDescending(x => ClaveLin(x, c))).ToList();
+        }
+    }
+    private List<ComercialRegistroVentaLinea> BaseLin(int c) => AplicarLin(c);
+    private List<ComercialRegistroVentaLinea> AplicarLin(int excepto)
+    {
+        IEnumerable<ComercialRegistroVentaLinea> q = _lineas;
+        foreach (var (c, v) in _filtrosLin) if (c != excepto && v is not null) q = q.Where(x => v.Contains(ValorLin(x, c)));
+        return q.ToList();
+    }
+    private void FiltroLin(int c, HashSet<string>? v) { _filtrosLin[c] = v; StateHasChanged(); }
+    private void LimpiarFiltrosLin() { foreach (var k in _filtrosLin.Keys.ToList()) _filtrosLin[k] = null; StateHasChanged(); }
+    private bool HayFiltrosLin => _filtrosLin.Any(f => f.Value is not null);
+
+}

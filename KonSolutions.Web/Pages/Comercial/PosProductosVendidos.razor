@@ -1,0 +1,226 @@
+@page "/comercial/pos-productos-vendidos"
+@attribute [Authorize]
+@using System.Globalization
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Comercial
+@inject HttpClient Http
+@inject IJSRuntime JS
+@inject ConfigService ConfigSvc
+@inject Blazored.LocalStorage.ILocalStorageService LocalStorage
+
+@*
+    Dashboard y reporte de productos vendidos del POS: por grupo / familia / subfamilia / producto, por rango de dias, turno y hora, contra el periodo anterior.
+    Una venta es un pedido con cobro vigente (dia, hora y turno del cobro); no cuentan lineas anuladas, propina ni delivery. Importes con IGV incluido.
+*@
+<PageTitle>Productos vendidos · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<style>
+    .pv { --dv-line:var(--line,#dde3ea); --dv-muted:color-mix(in srgb, var(--ink,#16212e) 60%, transparent); --dv-grid:color-mix(in srgb, var(--ink,#16212e) 10%, transparent); }
+    .pv h2 { font-size:15px; margin:0; font-weight:700; }
+    .pv .hint { color:var(--dv-muted); font-size:12px; margin-top:2px; }
+    .pv-filtros { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:flex-end; margin-bottom:8px; }
+    .pv-fg { display:flex; flex-direction:column; gap:4px; min-width:0; }
+    .pv-fg > label { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--dv-muted); font-weight:600; }
+    .pv-chips { display:flex; flex-wrap:wrap; gap:6px; }
+    .pv-chip { border:1px solid var(--dv-line); background:var(--paper,#fff); color:inherit; border-radius:999px; padding:4px 12px; font:inherit; font-size:13px; cursor:pointer; }
+    .pv-chip[aria-pressed="true"] { background:#16405f; color:#fff; border-color:#16405f; font-weight:600; }
+    .pv select, .pv input[type=date], .pv input[type=number], .pv input[type=text] { font:inherit; font-size:13px; padding:5px 8px; border:1px solid var(--dv-line); border-radius:6px; background:var(--paper,#fff); color:inherit; min-width:0; }
+    .pv input[type=number] { width:70px; }
+    .pv-chk { display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; }
+    .pv-mas { all:unset; cursor:pointer; color:#2a6f9e; font-size:13px; font-weight:600; }
+    .pv-tabs { display:flex; gap:4px; border-bottom:1px solid var(--dv-line); margin:10px 0 12px; flex-wrap:wrap; }
+    .pv-tab { border:0; background:transparent; color:inherit; font:inherit; font-size:14px; padding:8px 16px; cursor:pointer; border-bottom:3px solid transparent; }
+    .pv-tab[aria-selected="true"] { border-bottom-color:#16405f; font-weight:700; }
+    .pv-kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; margin-bottom:12px; }
+    .pv-kpi, .pv-p { background:var(--paper,#fff); border:1px solid var(--dv-line); border-radius:10px; padding:14px 16px; min-width:0; }
+    .pv-kpi .l { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--dv-muted); font-weight:600; }
+    .pv-kpi .v { font-size:26px; font-weight:700; margin:4px 0 2px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .pv-kpi .d { font-size:12px; color:var(--dv-muted); }
+    .pv-up { color:#1f8a4c; font-weight:600; } .pv-down { color:#c0392b; font-weight:600; }
+    .pv-grid { display:grid; grid-template-columns:repeat(12,minmax(0,1fr)); gap:12px; }
+    .pv-s4{grid-column:span 4}.pv-s5{grid-column:span 5}.pv-s6{grid-column:span 6}.pv-s7{grid-column:span 7}.pv-s8{grid-column:span 8}.pv-s12{grid-column:span 12}
+    @@media (max-width:1000px){ .pv-s4,.pv-s5,.pv-s6,.pv-s7,.pv-s8{grid-column:span 12} }
+    .pv-head { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+    .pv svg text { fill:var(--dv-muted); font-size:11px; }
+    .pv svg .val { fill:currentColor; font-weight:600; paint-order:stroke; stroke:var(--paper,#fff); stroke-width:3px; stroke-linejoin:round; }
+    .pv-leg { display:flex; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--dv-muted); }
+    .pv-leg i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:5px; vertical-align:-1px; }
+    .pv table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+    .pv th, .pv td { padding:7px 8px; text-align:right; border-bottom:1px solid var(--dv-grid); white-space:nowrap; }
+    .pv th:first-child, .pv td:first-child { text-align:left; white-space:normal; }
+    .pv th { font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--dv-muted); font-weight:600; }
+    .pv-scroll { overflow-x:auto; }
+    .pv-bar { background:var(--dv-grid); border-radius:4px; height:10px; position:relative; flex:1; min-width:60px; }
+    .pv-bar > div { position:absolute; inset:0 auto 0 0; border-radius:4px; }
+    .pv-pill { display:inline-block; font-size:11px; font-weight:600; padding:1px 8px; border-radius:999px; background:var(--dv-grid); color:var(--dv-muted); }
+    
+    
+    .pv-vacio { padding:24px 0; text-align:center; color:var(--dv-muted); }
+    .pv-form { display:flex; flex-wrap:wrap; gap:10px 14px; align-items:flex-end; margin-bottom:12px; }
+    .pv-btn { border:1px solid #16405f; background:#16405f; color:#fff; border-radius:6px; padding:6px 14px; font:inherit; font-size:13px; cursor:pointer; }
+    .pv-btn.sec { background:var(--paper,#fff); color:#16405f; }
+    .pv-btn[disabled] { opacity:.5; cursor:default; }
+    .pv-x { all:unset; cursor:pointer; color:#c0392b; font-weight:700; padding:0 6px; }
+</style>
+<style>
+    .pv-l0 td { font-weight:600; } .pv-l1 td:first-child { padding-left:28px; } .pv-l2 td:first-child { padding-left:50px; color:var(--dv-muted); }
+    .pv-tog { all:unset; cursor:pointer; display:inline-flex; align-items:center; gap:6px; }
+    .pv-tog:before { content:"▸"; display:inline-block; width:12px; color:var(--dv-muted); transition:transform .15s; }
+    .pv-tog[aria-expanded="true"]:before { transform:rotate(90deg); }
+    .pv-leaf { display:inline-block; width:18px; }
+    .pv th button { all:unset; cursor:pointer; text-transform:inherit; letter-spacing:inherit; font-weight:inherit; }
+    .pv input[type=search] { font:inherit; font-size:13px; padding:5px 8px; border:1px solid var(--dv-line); border-radius:6px; background:var(--paper,#fff); color:inherit; min-width:200px; }
+</style>
+
+<div class="pv">
+<div class="d-flex align-center gap-3 mb-2 flex-wrap">
+    <MudText Typo="Typo.h5">Productos vendidos</MudText>
+    <MudText Typo="Typo.body2" Style="opacity:.7;" data-rango="1">@RangoTexto</MudText>
+    <MudSpacer />
+    <MudIconButton Icon="@Icons.Material.Filled.ZoomOut" Size="Size.Small" Style="color:var(--boton-backcolor,var(--ink));" Disabled="@(_zoom <= 0.5)" OnClick="@(() => CambiarZoom(-0.1))" title="Alejar" data-accion="zoom-menos" />
+    <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => CambiarZoom(null))" title="Volver al 100 %" data-accion="zoom-reset"><span data-zoom="1">@((int)Math.Round(_zoom * 100)) %</span></MudButton>
+    <MudIconButton Icon="@Icons.Material.Filled.ZoomIn" Size="Size.Small" Style="color:var(--boton-backcolor,var(--ink));" Disabled="@(_zoom >= 1.5)" OnClick="@(() => CambiarZoom(0.1))" title="Acercar" data-accion="zoom-mas" />
+</div>
+
+<div style="@($"zoom:{_zoom.ToString("0.##", CultureInfo.InvariantCulture)};")" data-contenido="1">
+
+<div class="pv-filtros" data-filtros="1">
+    <div class="pv-fg"><label>Período</label>
+        <div class="pv-chips" data-periodos="1">
+            @foreach (var p in _periodos) { var pp = p; <button type="button" class="pv-chip" aria-pressed="@(_periodo == pp ? "true" : "false")" @onclick="@(() => ElegirPeriodo(pp))" data-periodo="@pp">@pp</button> }
+        </div></div>
+    <div class="pv-fg"><label for="pv-d1">Desde</label><input id="pv-d1" type="date" value="@_desde.ToString("yyyy-MM-dd")" @onchange="@(e => FechaCambio(e.Value, true))" data-campo="desde" /></div>
+    <div class="pv-fg"><label for="pv-d2">Hasta</label><input id="pv-d2" type="date" value="@_hasta.ToString("yyyy-MM-dd")" @onchange="@(e => FechaCambio(e.Value, false))" data-campo="hasta" /></div>
+    <div class="pv-fg"><label>Turno</label>
+        <div class="pv-chips" data-turnos="1">
+            <button type="button" class="pv-chip" aria-pressed="@(_turno == "" ? "true" : "false")" @onclick="@(() => ElegirTurno(""))" data-turno="">Todos</button>
+            @foreach (var t in _turnos) { var tt = t; <button type="button" class="pv-chip" aria-pressed="@(_turno == tt.COD_TURNO ? "true" : "false")" @onclick="@(() => ElegirTurno(tt.COD_TURNO ?? ""))" data-turno="@tt.COD_TURNO" title="@(tt.HOR_INICIO.ToString(@"hh\:mm") + " a " + tt.HOR_FINAL.ToString(@"hh\:mm"))">@(tt.DES_TURNO ?? tt.COD_TURNO)</button> }
+        </div></div>
+    <div class="pv-fg"><label>Tipo de pedido</label>
+        <div class="pv-chips" data-tipos="1">
+            @foreach (var (cod, txt) in _tipos) { var c = cod; <button type="button" class="pv-chip" aria-pressed="@(_tipo == c ? "true" : "false")" @onclick="@(() => ElegirTipo(c))" data-tipo="@c">@txt</button> }
+        </div></div>
+    <button type="button" class="pv-mas" @onclick="@(() => _masFiltros = !_masFiltros)" data-accion="mas-filtros">@(_masFiltros ? "▾ Menos filtros" : "▸ Más filtros")</button>
+</div>
+@if (_masFiltros)
+{
+    <div class="pv-filtros" data-filtros-mas="1">
+        <div class="pv-fg"><label for="pv-suc">Sucursal</label>
+            <select id="pv-suc" value="@_sucursal" @onchange="@(async e => { _sucursal = e.Value?.ToString() ?? ""; await CargarAsync(); })" data-campo="sucursal"><option value="">Todas</option>@foreach (var s in _sucursales) { <option value="@s.Id.Trim()">@s.Texto</option> }</select></div>
+        <div class="pv-fg"><label for="pv-mon">Moneda</label>
+            <select id="pv-mon" value="@_moneda" @onchange="@(async e => { _moneda = e.Value?.ToString() ?? "PEN"; await CargarAsync(); })" data-campo="moneda">@foreach (var m in _monedas) { <option value="@m.Id.Trim()">@m.Texto</option> }</select></div>
+        <div class="pv-fg"><label for="pv-hd">Horas</label>
+            <div style="display:flex;gap:6px;align-items:center;"><select id="pv-hd" value="@_horD" @onchange="@(async e => { _horD = int.Parse(e.Value?.ToString() ?? "0"); if (_horH < _horD) _horH = _horD; await CargarAsync(); })" data-campo="hor-desde">@for (var h = 0; h < 24; h++) { <option value="@h">@($"{h:00}:00")</option> }</select><span>a</span>
+                <select value="@_horH" @onchange="@(async e => { _horH = int.Parse(e.Value?.ToString() ?? "23"); if (_horH < _horD) _horD = _horH; await CargarAsync(); })" data-campo="hor-hasta">@for (var h = 0; h < 24; h++) { <option value="@h">@($"{h:00}:59")</option> }</select></div></div>
+        <div class="pv-fg"><label for="pv-gru">Grupo</label>
+            <select id="pv-gru" value="@_grupo" @onchange="@(async e => { _grupo = e.Value?.ToString() ?? ""; _familia = ""; _sub = ""; await CargarAsync(); })" data-campo="grupo"><option value="">Todos</option>@foreach (var g in Grupos()) { <option value="@g.Cod">@g.Des</option> }</select></div>
+        <div class="pv-fg"><label for="pv-fam">Familia</label>
+            <select id="pv-fam" value="@_familia" @onchange="@(async e => { _familia = e.Value?.ToString() ?? ""; _sub = ""; await CargarAsync(); })" data-campo="familia" disabled="@(_grupo == "")"><option value="">Todas</option>@foreach (var f in Familias()) { <option value="@f.Cod">@f.Des</option> }</select></div>
+        <div class="pv-fg"><label for="pv-sub">Subfamilia</label>
+            <select id="pv-sub" value="@_sub" @onchange="@(async e => { _sub = e.Value?.ToString() ?? ""; await CargarAsync(); })" data-campo="subfamilia" disabled="@(_familia == "")"><option value="">Todas</option>@foreach (var f in Subfamilias()) { <option value="@f.Cod">@f.Des</option> }</select></div>
+    </div>
+}
+
+@if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2" data-error="pv">@_error</MudAlert> }
+@if (_cargando) { <MudProgressLinear Indeterminate="true" /> }
+
+<div class="pv-tabs" role="tablist" data-tabs="1">
+    <button type="button" role="tab" class="pv-tab" aria-selected="@(_tab == "dashboard" ? "true" : "false")" @onclick="@(() => _tab = "dashboard")" data-tab="dashboard">Dashboard</button>
+    <button type="button" role="tab" class="pv-tab" aria-selected="@(_tab == "reporte" ? "true" : "false")" @onclick="@(() => _tab = "reporte")" data-tab="reporte">Reporte por producto</button>
+</div>
+
+@if (_d is not null)
+{
+    var k = _d.Totales.FirstOrDefault(x => x.PERIODO == 1) ?? new PosPvTotal();
+    var kp = _d.Totales.FirstOrDefault(x => x.PERIODO == 2);
+    <section class="pv-kpis" data-kpis="1">
+        <div class="pv-kpi"><div class="l">Importe vendido</div><div class="v" data-kpi="importe">@M(k.IMPORTE)</div><div class="d">@Delta(k.IMPORTE, kp?.IMPORTE)</div></div>
+        <div class="pv-kpi"><div class="l">Unidades vendidas</div><div class="v" data-kpi="unidades">@k.UNIDADES.ToString("N0", Cul)</div><div class="d">@Delta(k.UNIDADES, kp?.UNIDADES)</div></div>
+        <div class="pv-kpi"><div class="l">Productos distintos</div><div class="v" data-kpi="productos">@k.PRODUCTOS.ToString("N0", Cul)</div><div class="d">@Delta(k.PRODUCTOS, kp?.PRODUCTOS)</div></div>
+        <div class="pv-kpi"><div class="l">Pedidos</div><div class="v" data-kpi="pedidos">@k.PEDIDOS.ToString("N0", Cul)</div><div class="d">@(k.PEDIDOS == 0 ? "—" : (k.UNIDADES / k.PEDIDOS).ToString("0.#", Cul) + " unidades por pedido")</div></div>
+        <div class="pv-kpi"><div class="l">Importe por unidad</div><div class="v" data-kpi="precio">@M2(k.UNIDADES == 0 ? 0 : k.IMPORTE / k.UNIDADES)</div><div class="d">Precio promedio de venta</div></div>
+    </section>
+
+    @if (k.PEDIDOS == 0)
+    {
+        <div class="pv-p pv-vacio" data-vacio="1">No hay productos vendidos en este período con estos filtros. Prueba con otras fechas, otro turno o todas las sucursales.</div>
+    }
+    else if (_tab == "dashboard")
+    {
+    <div class="pv-grid">
+        <section class="pv-p pv-s8" data-panel="dias">
+            <div class="pv-head"><div><h2>Ventas por día y turno</h2><div class="hint">Importe vendido; cada barra es un día y sus colores son los turnos.</div></div>
+                <div class="pv-leg">@foreach (var (c, i) in TurnosEnDatos().Select((c, i) => (c, i))) { <span><i style="background:@Color(i)"></i>@c.Nombre</span> }</div></div>
+            @SvgDias()
+        </section>
+        <section class="pv-p pv-s4" data-panel="horas">
+            <div class="pv-head"><div><h2>Ventas por hora</h2><div class="hint">Importe promedio por día, según la hora del cobro.</div></div></div>
+            @SvgHoras()
+        </section>
+        <section class="pv-p pv-s12" data-panel="grupos">
+            <div class="pv-head"><div><h2>Por grupo, familia y subfamilia</h2><div class="hint">Toca una fila para bajar de nivel. La barra compara contra el total y la variación contra el período anterior.</div></div>
+                <div class="pv-chips"><button type="button" class="pv-chip" aria-pressed="@(_medida == "i" ? "true" : "false")" @onclick="@(() => _medida = "i")" data-medida="importe">Importe</button><button type="button" class="pv-chip" aria-pressed="@(_medida == "u" ? "true" : "false")" @onclick="@(() => _medida = "u")" data-medida="unidades">Unidades</button></div></div>
+            <div class="pv-scroll"><table data-tabla="grupos">
+                <thead><tr><th>Grupo / familia / subfamilia</th><th>Unid.</th><th>Importe</th><th>Vs. anterior</th><th style="min-width:150px;">% del total</th></tr></thead>
+                <tbody>
+                @{ var totG = _d.Grupos.Sum(g => _medida == "i" ? g.IMPORTE : g.UNIDADES); }
+                @foreach (var g in _d.Grupos.GroupBy(x => x.COD_GRUPO_PRODUCTO).OrderByDescending(x => x.Sum(y => _medida == "i" ? y.IMPORTE : y.UNIDADES)))
+                {
+                    var gk = "g:" + g.Key; var gAbierto = _abiertos.Contains(gk);
+                    @Fila(0, gk, g.First().DES_GRUPO, g.Sum(x => x.UNIDADES), g.Sum(x => x.IMPORTE), g.Sum(x => x.IMPORTE_ANTERIOR), totG, true, gAbierto)
+                    @if (gAbierto)
+                    {
+                        @foreach (var f in g.GroupBy(x => x.COD_FAMILIA_PRODUCTO).OrderByDescending(x => x.Sum(y => _medida == "i" ? y.IMPORTE : y.UNIDADES)))
+                        {
+                            var fk = gk + "/f:" + f.Key; var fAbierto = _abiertos.Contains(fk);
+                            @Fila(1, fk, f.First().DES_FAMILIA, f.Sum(x => x.UNIDADES), f.Sum(x => x.IMPORTE), f.Sum(x => x.IMPORTE_ANTERIOR), totG, true, fAbierto)
+                            @if (fAbierto)
+                            {
+                                @foreach (var s in f.OrderByDescending(y => _medida == "i" ? y.IMPORTE : y.UNIDADES))
+                                { @Fila(2, fk + "/s:" + s.COD_SUB_FAMILIA_PRODUCTO, s.DES_SUB_FAMILIA, s.UNIDADES, s.IMPORTE, s.IMPORTE_ANTERIOR, totG, false, false) }
+                            }
+                        }
+                    }
+                }
+                </tbody>
+            </table></div>
+        </section>
+    </div>
+    }
+    else
+    {
+        var filas = Productos().ToList();
+        <section class="pv-p" data-panel="reporte">
+            <div class="pv-head"><div><h2>Reporte por producto</h2><div class="hint">Todos los productos vendidos en el período. Toca un encabezado para ordenar.</div></div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <input type="search" placeholder="Buscar producto o familia..." value="@_buscar" @oninput="@(e => _buscar = e.Value?.ToString() ?? "")" data-campo="buscar" />
+                    <button type="button" class="pv-btn sec" @onclick="ExportarCsv" disabled="@(filas.Count == 0)" data-accion="exportar">Exportar CSV</button>
+                </div></div>
+            @if (filas.Count == 0) { <div class="pv-vacio" data-vacio="reporte">Ningún producto coincide con la búsqueda.</div> }
+            else
+            {
+            <div class="pv-scroll"><table data-tabla="productos">
+                <thead><tr>
+                    <th><button type="button" @onclick='@(() => Ordenar("producto"))' data-orden="producto">Producto@(Flecha("producto"))</button></th>
+                    <th><button type="button" @onclick='@(() => Ordenar("familia"))' data-orden="familia">Familia / subfamilia@(Flecha("familia"))</button></th>
+                    <th><button type="button" @onclick='@(() => Ordenar("unidades"))' data-orden="unidades">Unidades@(Flecha("unidades"))</button></th>
+                    <th><button type="button" @onclick='@(() => Ordenar("importe"))' data-orden="importe">Importe@(Flecha("importe"))</button></th>
+                    <th><button type="button" @onclick='@(() => Ordenar("pedidos"))' data-orden="pedidos">Pedidos@(Flecha("pedidos"))</button></th>
+                    <th>Precio prom.</th>
+                    <th><button type="button" @onclick='@(() => Ordenar("variacion"))' data-orden="variacion">Vs. anterior@(Flecha("variacion"))</button></th>
+                    <th>% del total</th></tr></thead>
+                <tbody>
+                @{ var totP = _d.Productos.Sum(x => x.IMPORTE); }
+                @foreach (var f in filas)
+                {
+                    <tr data-producto="@f.COD_PRODUCTO"><td>@f.DES_PRODUCTO</td><td>@f.DES_FAMILIA / @f.DES_SUB_FAMILIA</td><td>@f.UNIDADES.ToString("N0", Cul)</td><td>@M(f.IMPORTE)</td><td>@f.PEDIDOS</td><td>@M2(f.PRECIO_PROMEDIO ?? 0)</td><td>@DeltaCorto(f.IMPORTE, f.IMPORTE_ANTERIOR)</td><td>@Pct(f.IMPORTE, totP)</td></tr>
+                }
+                <tr class="pv-l0"><td colspan="2">Total @(filas.Count == _d.Productos.Count ? "" : "(lo filtrado)")</td><td data-total-unidades="1">@filas.Sum(x => x.UNIDADES).ToString("N0", Cul)</td><td data-total-importe="1">@M(filas.Sum(x => x.IMPORTE))</td><td></td><td></td><td></td><td></td></tr>
+                </tbody>
+            </table></div>
+            }
+        </section>
+    }
+}
+</div>
+</div>

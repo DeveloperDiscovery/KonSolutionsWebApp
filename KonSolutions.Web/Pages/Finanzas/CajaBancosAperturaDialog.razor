@@ -1,0 +1,66 @@
+@using System.Globalization
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Shared.Common
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+@* Apertura de la caja programada, como en el POS: la caja, el turno y la fecha salen de tu programación; solo indicas con cuánto arrancas (se sugiere el saldo final de la última caja cerrada). *@
+<MudDialog>
+    <TitleContent><MudText Typo="Typo.h6" data-titulo="apertura-caja">Apertura de caja</MudText></TitleContent>
+    <DialogContent>
+        @if (_cargando) { <MudProgressCircular Indeterminate="true" Size="Size.Small" /> }
+        else if (_s is not { FLG_PERMITIDO: true }) { <MudAlert Severity="Severity.Warning" Dense="true" data-aviso="sin-programacion">@(_s?.DES_MOTIVO ?? _error ?? "No estás programado en una caja en este turno.")</MudAlert> }
+        else if (_s.FLG_CAJA_APERTURADA)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" data-aviso="ya-abierta">Tu caja @_s.DES_CAJA ya está aperturada.</MudAlert>
+        }
+        else
+        {
+            <div class="mono mb-3" data-apertura-datos="1">
+                <div class="d-flex justify-space-between"><span>Caja</span><span data-v="caja">@_s.DES_CAJA</span></div>
+                <div class="d-flex justify-space-between"><span>Turno</span><span data-v="turno">@_s.DES_TURNO</span></div>
+                <div class="d-flex justify-space-between"><span>Fecha</span><span data-v="fecha">@_s.FEC_TURNO?.ToString("dd/MM/yyyy")</span></div>
+                <div class="d-flex justify-space-between"><span>Cajero</span><span data-v="cajero">@_s.DES_NOMBRE_COMPLETO</span></div>
+            </div>
+            <MudNumericField T="decimal" @bind-Value="_saldo" Label="Saldo inicial" Variant="Variant.Outlined" Min="0" Immediate="true" Class="mb-2" data-campo="saldo-inicial" />
+            @if (_s.VAL_SALDO_SUGERIDO > 0) { <MudText Typo="Typo.caption" Class="mono" Style="opacity:.7;" data-aviso="saldo-sugerido">Saldo final de la última caja cerrada: @_s.VAL_SALDO_SUGERIDO.ToString("N2", CultureInfo.InvariantCulture)</MudText> }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Cancel())" Style="@EstilosBoton.Cancelar" data-accion="cancelar-apertura">Cancelar</MudButton>
+        @if (_s is { FLG_PERMITIDO: true, FLG_CAJA_APERTURADA: false }) { <MudButton Variant="Variant.Filled" OnClick="Abrir" Disabled="@(_abriendo || _saldo < 0)" Style="@EstilosBoton.Confirmar" data-accion="abrir-caja">Abrir caja</MudButton> }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    private PosSesion? _s; private bool _cargando = true, _abriendo; private decimal _saldo; private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var resp = await Http.GetAsync($"{ApiRoutes.Comercial.Pos}/sesion");
+            var body = await resp.Content.ReadFromJsonAsync<ApiResponse<PosSesion>>();
+            if (!resp.IsSuccessStatusCode || body?.Data is null) _error = body?.Message; else { _s = body.Data; _saldo = _s.VAL_SALDO_SUGERIDO; }
+        }
+        catch (Exception ex) { _error = ex.Message; await ErrorLog.LogAsync(ex, nameof(CajaBancosAperturaDialog), nameof(OnInitializedAsync)); }
+        finally { _cargando = false; }
+    }
+
+    private async Task Abrir()
+    {
+        _abriendo = true;
+        try
+        {
+            var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Comercial.Pos}/caja/apertura", new PosAperturaCajaDto { VAL_SALDO_INICIAL = _saldo });
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(CajaBancosAperturaDialog), nameof(Abrir), "No se pudo abrir la caja"); return; }
+            Snackbar.Add("Caja abierta.", Severity.Success);
+            MudDialog.Close(DialogResult.Ok(true));
+        }
+        finally { _abriendo = false; }
+    }
+}

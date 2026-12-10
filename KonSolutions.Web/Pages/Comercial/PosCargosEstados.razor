@@ -1,0 +1,135 @@
+@page "/comercial/pos-cargos-estados"
+@attribute [Authorize]
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Comercial
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ConfigService ConfigSvc
+
+@*
+    Estados por cargo y proceso: que procesos (Cocina, Barra...) y que estados de la linea (PEN, ENV, PRE, LIS, SER, ANU) ve cada cargo en el panel "En preparacion" del POS.
+    Un usuario sin ninguna fila para sus cargos ve todos los procesos con ENV, PRE y LIS. Se edita en pantalla y se guarda junto con Guardar.
+*@
+<PageTitle>Estados por cargo y proceso · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<style>
+    .cge-tabla { border-collapse:collapse; width:100%; font-size:.85rem; }
+    .cge-tabla th, .cge-tabla td { border-bottom:1px solid var(--line); padding:4px 8px; text-align:left; }
+    .cge-tabla th { background:var(--grilla-cab-fondo,#16405f); color:var(--grilla-cab-texto,#fff); font-weight:600; }
+    .cge-tabla td.chk, .cge-tabla th.chk { text-align:center; width:70px; }
+    .cge-nuevo select { font-size:.85rem; padding:4px 6px; border:1px solid var(--line); border-radius:3px; background:var(--paper); color:inherit; min-width:180px; }
+</style>
+
+<div class="d-flex align-center gap-3 mb-3 flex-wrap">
+    <MudText Typo="Typo.h5">Estados por cargo y proceso</MudText>
+    <MudText Typo="Typo.body2" Style="opacity:.7;" data-cambios="1">@(_sucio ? "Hay cambios sin guardar" : "Sin cambios")</MudText>
+    <MudSpacer />
+    <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Undo" Disabled="@(!_sucio || _guardando)" OnClick="CargarAsync" data-accion="descartar">Descartar</MudButton>
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Save" Disabled="@(!_sucio || _guardando)" OnClick="GuardarAsync" data-accion="guardar">Guardar</MudButton>
+</div>
+<MudText Typo="Typo.body2" Class="mb-2" Style="opacity:.75;">Marca los estados que cada cargo puede ver en cada proceso. Un cargo sin filas aquí ve todos los procesos con los estados Enviada, En preparación y Lista.</MudText>
+@if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2" data-error="cge">@_error</MudAlert> }
+@if (_cargando) { <MudProgressLinear Indeterminate="true" /> }
+else
+{
+    <div class="d-flex align-center gap-2 mb-3 flex-wrap cge-nuevo" data-nuevo="1">
+        <select @bind="_cargoNuevo" data-campo="cargo-nuevo">
+            <option value="">Cargo…</option>
+            @foreach (var c in _cfg.Cargos) { <option value="@c.COD_CARGO">@c.DES_CARGO</option> }
+        </select>
+        <select @bind="_procesoNuevo" data-campo="proceso-nuevo">
+            <option value="">Proceso…</option>
+            @foreach (var p in _cfg.Procesos) { <option value="@p.COD_PROCESO">@p.DES_PROCESO</option> }
+        </select>
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Add" OnClick="Agregar" data-accion="agregar">Agregar fila</MudButton>
+    </div>
+    <div style="overflow-x:auto;">
+    <table class="cge-tabla" data-tabla="cargos-estados">
+        <thead>
+            <tr>
+                <th>Cargo</th><th>Proceso</th>
+                @foreach (var e in _cfg.Estados) { <th class="chk" title="@e.DES_ESTADO">@e.COD_ESTADO_ALIAS</th> }
+                <th style="width:50px;"></th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var f in _filas)
+            {
+                var fila = f;
+                <tr data-fila="@fila.Cargo-@fila.Proceso">
+                    <td>@DesCargo(fila.Cargo)</td>
+                    <td>@DesProceso(fila.Proceso)</td>
+                    @foreach (var e in _cfg.Estados)
+                    {
+                        var alias = e.COD_ESTADO_ALIAS;
+                        <td class="chk"><input type="checkbox" checked="@fila.Estados.Contains(alias)" data-estado="@alias" @onchange="@(ev => Marcar(fila, alias, ev.Value is true))" /></td>
+                    }
+                    <td><MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => Quitar(fila))" data-accion="quitar" /></td>
+                </tr>
+            }
+            @if (_filas.Count == 0) { <tr><td colspan="@(_cfg.Estados.Count + 3)" style="opacity:.6;">Sin filas: todos los cargos ven todos los procesos con ENV, PRE y LIS.</td></tr> }
+        </tbody>
+    </table>
+    </div>
+}
+
+@code {
+    [Parameter] public string CodAplicacion { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+    class Fila { public int Cargo; public string Proceso = ""; public HashSet<string> Estados = new(); }
+    private PosCargosEstadosConfig _cfg = new();
+    private List<Fila> _filas = new();
+    private bool _cargando = true, _sucio, _guardando;
+    private string? _error, _cargoNuevo, _procesoNuevo;
+
+    protected override async Task OnInitializedAsync() => await CargarAsync();
+
+    private string DesCargo(int c) => _cfg.Cargos.FirstOrDefault(x => x.COD_CARGO == c)?.DES_CARGO ?? c.ToString();
+    private string DesProceso(string p) => _cfg.Procesos.FirstOrDefault(x => x.COD_PROCESO == p)?.DES_PROCESO ?? p;
+
+    private async Task CargarAsync()
+    {
+        _cargando = true; _error = null;
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<PosCargosEstadosConfig>>($"{ApiRoutes.Comercial.Pos}/cargos-estados");
+            if (r is null || !r.Success || r.Data is null) { _error = r?.Message ?? "No se pudo cargar la configuración."; return; }
+            _cfg = r.Data;
+            _filas = _cfg.Asignaciones.GroupBy(a => (a.COD_CARGO, a.COD_PROCESO))
+                .Select(g => new Fila { Cargo = g.Key.COD_CARGO, Proceso = g.Key.COD_PROCESO, Estados = g.Select(x => x.COD_ESTADO_ALIAS).ToHashSet() })
+                .OrderBy(f => DesCargo(f.Cargo)).ThenBy(f => DesProceso(f.Proceso)).ToList();
+            _sucio = false;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _cargando = false; }
+    }
+
+    private void Agregar()
+    {
+        if (!int.TryParse(_cargoNuevo, out var c) || string.IsNullOrEmpty(_procesoNuevo)) { _error = "Elige el cargo y el proceso."; return; }
+        _error = null;
+        if (!_filas.Any(f => f.Cargo == c && f.Proceso == _procesoNuevo))
+        { _filas.Add(new Fila { Cargo = c, Proceso = _procesoNuevo, Estados = new HashSet<string> { "ENV", "PRE", "LIS" } }); _sucio = true; }
+    }
+
+    private void Marcar(Fila f, string alias, bool on) { if (on) f.Estados.Add(alias); else f.Estados.Remove(alias); _sucio = true; }
+    private void Quitar(Fila f) { _filas.Remove(f); _sucio = true; }
+
+    private async Task GuardarAsync()
+    {
+        _guardando = true; _error = null;
+        try
+        {
+            var datos = _filas.SelectMany(f => f.Estados.Select(e => new PosCargoEstadoAsignacion { COD_CARGO = f.Cargo, COD_PROCESO = f.Proceso, COD_ESTADO_ALIAS = e })).ToList();
+            var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/cargos-estados", datos);
+            ApiResponse<int>? body = null;
+            try { body = await resp.Content.ReadFromJsonAsync<ApiResponse<int>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+            if (!resp.IsSuccessStatusCode || body is null || !body.Success) { _error = body?.Message ?? $"No se pudo guardar ({(int)resp.StatusCode})."; return; }
+            Snackbar.Add($"Guardado: {body.Data} estado(s) asignados.", Severity.Success);
+            await CargarAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _guardando = false; }
+    }
+}

@@ -1,0 +1,205 @@
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Ingenieria
+@using KONSolutions.Web.Services
+@using System.Net.Http.Json
+@inject HttpClient Http
+@inject ErrorLogService ErrorLog
+
+@*
+    Matriz comparativa de versiones y variantes de un diseño: filas = componentes y sus variantes, columnas = versiones elegidas. La primera versión elegida es la referencia: cada celda se marca como igual, cambió, nuevo o quitado.
+    Abajo, el costo de la prenda por variante y versión. El costo de la versión es el de la primera variante de cada componente; una variante distinta cambia solo los componentes que la tienen.
+*@
+<div data-panel="comparar">
+    <style>
+        .cmp-bar { display:flex; gap:10px; flex-wrap:wrap; align-items:center; padding:6px 4px 10px; } .cmp-lab { font-size:11px; font-weight:600; opacity:.7; text-transform:uppercase; }
+        .cmp-chip { border:1px solid var(--line); border-radius:999px; padding:2px 12px; cursor:pointer; background:var(--paper,#fff); font-size:12.5px; } .cmp-chip.on { background:#16405f; color:#fff; border-color:#16405f; }
+        .cmp-t { border-collapse:collapse; width:100%; min-width:760px; font-variant-numeric:tabular-nums; font-size:12.5px; } .cmp-t th { background:#16405f; color:#fff; padding:6px 9px; text-align:left; } .cmp-t td { padding:5px 9px; border-bottom:1px solid var(--line); vertical-align:top; }
+        .cmp-comp td { background:color-mix(in srgb,#2d7fc1 14%,transparent); font-weight:600; } .cmp-var td:first-child { box-shadow:inset 4px 0 0 #1f7a4d; padding-left:16px; }
+        .cmp-chg { background:#fff4d6; box-shadow:inset 3px 0 0 #c98a00; color:#222; } .cmp-new { background:#e3f4ea; box-shadow:inset 3px 0 0 #1f7a4d; color:#222; } .cmp-del { background:#fbe5e3; box-shadow:inset 3px 0 0 #a8322a; color:#555; }
+        .cmp-sub { display:block; opacity:.7; font-size:11.5px; } .cmp-up { color:#a8322a; font-weight:600; } .cmp-down { color:#1f7a4d; font-weight:600; } .cmp-tot td { font-weight:700; border-top:2px solid #16405f; }
+        .cmp-dot { display:inline-block; width:10px; height:10px; border-radius:50%; border:1px solid rgba(0,0,0,.35); vertical-align:-1px; margin-right:3px; }
+    </style>
+    @if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" data-error="comparar">@_error</MudAlert> }
+    <div class="cmp-bar">
+        <span class="cmp-lab">Versiones</span>
+        @foreach (var v in _versiones)
+        {
+            var nv = v;
+            <button type="button" class="@(_sel.Contains(nv) ? "cmp-chip on" : "cmp-chip")" @onclick="@(() => AlternarAsync(nv))" data-version="@nv">v@(nv)@(_sel.Count > 0 && _sel[0] == nv ? " · referencia" : "")</button>
+        }
+        <label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" checked="@_soloDif" @onchange="@(e => _soloDif = (bool)(e.Value ?? false))" data-campo="solo-diferencias" /> Solo diferencias</label>
+        <span style="margin-left:auto;font-size:12px;"><span class="cmp-chg" style="padding:0 6px;">cambió</span> <span class="cmp-new" style="padding:0 6px;">nuevo</span> <span class="cmp-del" style="padding:0 6px;">quitado</span></span>
+    </div>
+    @if (_cargando) { <MudProgressLinear Indeterminate="true" /> }
+    else if (_sel.Count < 2) { <MudText Class="mono" Style="opacity:.55;padding:12px;" data-vacio="comparar">Elige al menos dos versiones para compararlas.</MudText> }
+    else
+    {
+        <div style="overflow-x:auto;">
+        <table class="cmp-t" data-tabla="comparar">
+            <thead><tr><th style="min-width:260px;">Componente / variante</th>@foreach (var v in _sel) { <th>v@(v)@(v == _sel[0] ? " · referencia" : "")</th> }</tr></thead>
+            <tbody>
+            @foreach (var comp in Componentes())
+            {
+                var filas = FilasDe(comp);
+                <tr class="cmp-comp"><td colspan="@(_sel.Count + 1)">@comp.Descripcion <span style="opacity:.6;font-weight:400;">@comp.Componente</span></td></tr>
+                @foreach (var f in filas)
+                {
+                    var hayDif = _sel.Skip(1).Any(v => Estado(comp, f, v) != "");
+                    <tr class="cmp-var" data-fila-comp="@comp.Componente" data-fila-var="@f" style="@(_soloDif && !hayDif ? "display:none" : "")">
+                        <td>@(f == "" ? "Sin variantes" : f)@if (f != "" && ColoresDe(comp, f) is { Length: > 0 } cs) { <span class="cmp-sub">@cs</span> }</td>
+                        @foreach (var v in _sel)
+                        {
+                            var celda = CeldaDe(comp, f, v); var est = v == _sel[0] ? "" : Estado(comp, f, v);
+                            <td class="@(est == "chg" ? "cmp-chg" : est == "new" ? "cmp-new" : est == "del" ? "cmp-del" : "")" data-celda="@v" data-estado="@est">
+                                @if (celda is null) { <span>—</span> }
+                                else
+                                {
+                                    @foreach (var l in celda.Lineas) { <span style="display:block;">@l.Desc <span class="cmp-sub">@l.Detalle</span></span> }
+                                    @if (!string.IsNullOrEmpty(celda.Ruta)) { <span class="cmp-sub">Ruta: @celda.Ruta</span> }
+                                }
+                            </td>
+                        }
+                    </tr>
+                }
+            }
+            </tbody>
+        </table></div>
+
+        <h4 style="margin:16px 0 6px;">Costo de la prenda por variante y versión</h4>
+        <div style="overflow-x:auto;">
+        <table class="cmp-t" data-tabla="comparar-costos" style="min-width:560px;">
+            <thead><tr><th style="min-width:260px;">Variante de la prenda</th>@foreach (var v in _sel) { <th>v@(v)</th> }</tr></thead>
+            <tbody>
+            @foreach (var nombre in VariantesDeLaPrenda())
+            {
+                <tr data-prenda="@nombre">
+                    <td>@(nombre == "" ? "Principal (primera variante)" : nombre)</td>
+                    @foreach (var v in _sel)
+                    {
+                        var c = CostoPrenda(nombre, v); var r = CostoPrenda(nombre, _sel[0]); var d = c is null || r is null || v == _sel[0] ? (decimal?)null : c - r;
+                        <td data-costo="@v"><b>@(c?.ToString("N2") ?? "—")</b>@if (d is { } dd && dd != 0) { <span class="@(dd > 0 ? "cmp-up" : "cmp-down")"> @(dd > 0 ? "+" : "")@dd.ToString("N2")@(r is > 0 ? $" · {(dd / r.Value * 100):+0.0;-0.0}%" : "")</span> }</td>
+                    }
+                </tr>
+            }
+            </tbody>
+        </table></div>
+        <MudText Typo="Typo.caption" Class="mt-1" Style="opacity:.7;">El costo de cabecera de cada versión es el de la primera variante de cada componente.</MudText>
+    }
+</div>
+
+@code {
+    [Parameter] public string CodDiseno { get; set; } = ""; [Parameter] public int NumVersion { get; set; }
+
+    private class Linea { public string Desc = "", Detalle = ""; }
+    private class Celda { public List<Linea> Lineas = new(); public string? Ruta; public string Firma = ""; public decimal Costo; }
+    private class Comp { public string Sector = "", Componente = "", Descripcion = ""; }
+    private class VerDatos { public List<DisenosEstructuraNodo> Nodos = new(); public List<DisenoComponenteVariante> Vars = new(); }
+
+    private List<int> _versiones = new(); private List<int> _sel = new(); private readonly Dictionary<int, VerDatos> _datos = new();
+    private bool _cargando, _soloDif; private string? _error;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_versiones.Count > 0 || string.IsNullOrEmpty(CodDiseno)) return;
+        _cargando = true;
+        try
+        {
+            var l = await Http.SafeGetAsync<List<ComboboxItem>>($"{ApiRoutes.Ingenieria.DisenosVersionCombobox}?codDiseno={Uri.EscapeDataString(CodDiseno)}") ?? new();
+            _versiones = l.Select(x => int.TryParse(x.Id, out var n) ? n : 0).Where(n => n > 0).OrderBy(n => n).ToList();
+            if (!_versiones.Contains(NumVersion)) _versiones.Add(NumVersion);
+            _sel = new List<int> { NumVersion };
+            var otra = _versiones.Where(v => v != NumVersion).OrderByDescending(v => v).FirstOrDefault(); if (otra > 0) _sel.Add(otra);
+            foreach (var v in _sel) await CargarVersionAsync(v);
+        }
+        catch (Exception ex) { _error = ex.Message; await ErrorLog.LogAsync(ex, nameof(DisenosVersionesComparar), nameof(OnParametersSetAsync)); }
+        _cargando = false;
+    }
+
+    private async Task CargarVersionAsync(int v)
+    {
+        if (_datos.ContainsKey(v)) return;
+        var nodos = await Http.SafeGetAsync<List<DisenosEstructuraNodo>>(ApiRoutes.Ingenieria.DisenosEstructuraDe(CodDiseno, v)) ?? new();
+        var vars = await Http.SafeGetAsync<List<DisenoComponenteVariante>>($"{ApiRoutes.Ingenieria.DisenosComponenteVariantes}?codDiseno={Uri.EscapeDataString(CodDiseno)}&numVersion={v}") ?? new();
+        _datos[v] = new VerDatos { Nodos = nodos, Vars = vars };
+    }
+
+    private async Task AlternarAsync(int v)
+    {
+        if (_sel.Contains(v)) { if (_sel.Count > 1) _sel.Remove(v); }
+        else { await CargarVersionAsync(v); _sel.Add(v); }
+    }
+
+    private IEnumerable<Comp> Componentes()
+    {
+        var vistos = new HashSet<string>();
+        foreach (var v in _sel) foreach (var n in _datos[v].Nodos.Where(n => n.TIPO_NODO == "COM" && n.COD_DISENO == CodDiseno && n.NUM_VERSION == v))
+            if (vistos.Add($"{n.COD_SECTOR_PRODUCTO}|{n.COD_COMPONENTE_PRODUCTO}")) yield return new Comp { Sector = n.COD_SECTOR_PRODUCTO ?? "", Componente = n.COD_COMPONENTE_PRODUCTO ?? "", Descripcion = n.DESCRIPCION ?? "" };
+    }
+
+    private DisenosEstructuraNodo? NodoCom(Comp c, int v) => _datos[v].Nodos.FirstOrDefault(n => n.TIPO_NODO == "COM" && n.COD_DISENO == CodDiseno && n.NUM_VERSION == v && n.COD_SECTOR_PRODUCTO == c.Sector && n.COD_COMPONENTE_PRODUCTO == c.Componente);
+    private List<DisenoComponenteVariante> VarsDe(Comp c, int v) => _datos[v].Vars.Where(x => x.COD_SECTOR_PRODUCTO == c.Sector && x.COD_COMPONENTE_PRODUCTO == c.Componente).OrderBy(x => x.NUM_ORDEN).ToList();
+
+    /// <summary>Los nombres de variante de un componente (unión de las versiones elegidas); "" = el componente no tiene variantes.</summary>
+    private List<string> FilasDe(Comp c)
+    {
+        var nombres = new List<string>();
+        foreach (var v in _sel) foreach (var x in VarsDe(c, v)) if (!nombres.Contains(x.DES_VARIANTE, StringComparer.OrdinalIgnoreCase)) nombres.Add(x.DES_VARIANTE);
+        return nombres.Count == 0 ? new List<string> { "" } : nombres;
+    }
+    private string ColoresDe(Comp c, string nombre) => string.Join(" + ", _sel.SelectMany(v => VarsDe(c, v).Where(x => string.Equals(x.DES_VARIANTE, nombre, StringComparison.OrdinalIgnoreCase)).SelectMany(x => x.COLORES.Select(k => k.DES_ITEM_TECNICO ?? ""))).Distinct());
+
+    private Celda? CeldaDe(Comp c, string nombre, int v)
+    {
+        var com = NodoCom(c, v); if (com is null) return null;
+        var vars = VarsDe(c, v); DisenoComponenteVariante? var = null;
+        if (nombre != "") { var = vars.FirstOrDefault(x => string.Equals(x.DES_VARIANTE, nombre, StringComparison.OrdinalIgnoreCase)); if (var is null) return null; }
+        var celda = new Celda();
+        if (var is null || var.FLG_PRINCIPAL)
+        {
+            foreach (var i in _datos[v].Nodos.Where(n => n.PARENT_ID == com.ID && n.TIPO_NODO == "INS"))
+            {
+                celda.Lineas.Add(new Linea { Desc = i.DESCRIPCION ?? i.COD_PRODUCTO_COMPONENTE ?? "", Detalle = $"{i.CAN_CONSUMO:0.######} {i.COD_UNIDAD_MEDIDA} · merma {i.TAS_MERMA:0.###}% · {i.PRE_UNITARIO:N4} → {i.COSTO_TOTAL:N2}" });
+                celda.Costo += i.COSTO_TOTAL ?? 0;
+            }
+        }
+        else
+            foreach (var i in var.INSUMOS)
+            {
+                var costo = (i.CAN_CONSUMO ?? 0) * (1 + (i.TAS_MERMA ?? 0) / 100m) * (i.PRE_UNITARIO ?? 0);
+                celda.Lineas.Add(new Linea { Desc = i.DES_PRODUCTO ?? i.COD_PRODUCTO_COMPONENTE, Detalle = $"{i.CAN_CONSUMO:0.######} {i.COD_UNIDAD_MEDIDA} · merma {i.TAS_MERMA:0.###}% · {i.PRE_UNITARIO:N4} → {costo:N2}" });
+                celda.Costo += costo;
+            }
+        celda.Ruta = var?.COD_RUTA_PRODUCCION;
+        celda.Firma = string.Join("|", celda.Lineas.Select(l => l.Desc + l.Detalle)) + "#" + celda.Ruta;
+        return celda;
+    }
+
+    /// <summary>"" = igual a la referencia, "chg" cambió, "new" no estaba en la referencia, "del" ya no está.</summary>
+    private string Estado(Comp c, string nombre, int v)
+    {
+        var r = CeldaDe(c, nombre, _sel[0]); var x = CeldaDe(c, nombre, v);
+        if (r is null && x is null) return ""; if (r is null) return "new"; if (x is null) return "del";
+        return r.Firma == x.Firma ? "" : "chg";
+    }
+
+    /// <summary>"" = la prenda con la primera variante de cada componente; después, cada nombre de variante que no sea la principal.</summary>
+    private List<string> VariantesDeLaPrenda()
+    {
+        var res = new List<string> { "" };
+        foreach (var v in _sel) foreach (var x in _datos[v].Vars.Where(x => !x.FLG_PRINCIPAL)) if (!res.Contains(x.DES_VARIANTE, StringComparer.OrdinalIgnoreCase)) res.Add(x.DES_VARIANTE);
+        return res;
+    }
+
+    private decimal? CostoPrenda(string nombre, int v)
+    {
+        var raiz = _datos[v].Nodos.FirstOrDefault(n => n.TIPO_NODO == "VER" && n.PARENT_ID is null); if (raiz?.COSTO_TOTAL is not { } total) return null;
+        if (nombre == "") return total;
+        foreach (var c in Componentes())
+        {
+            var com = NodoCom(c, v); var vars = VarsDe(c, v); var alt = vars.FirstOrDefault(x => !x.FLG_PRINCIPAL && string.Equals(x.DES_VARIANTE, nombre, StringComparison.OrdinalIgnoreCase));
+            if (com is null || alt is null) continue;
+            total += (CeldaDe(c, nombre, v)?.Costo ?? 0) - (com.COSTO_TOTAL ?? 0);
+        }
+        return total;
+    }
+}

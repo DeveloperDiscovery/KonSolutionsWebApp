@@ -1,0 +1,114 @@
+@using System.Globalization
+@using KONSolutions.Shared.Models.Finanzas
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+@* Una conciliacion de cuenta: saldos a la fecha de corte (extracto, partidas de un lado y otro, saldo ajustado y de libros) y los cruces. Si esta abierta se puede cerrar. *@
+<MudDialog>
+    <DialogContent>
+        @if (_doc is null)
+        {
+            <MudProgressLinear Indeterminate="true" />
+        }
+        else
+        {
+            var c = _doc.Cabecera;
+            <MudText Typo="Typo.subtitle1" Class="mb-2" data-campo="titulo">Conciliación @c.NUM_CONCILIACION.ToString("0") · @(c.DES_BANCO ?? c.COD_BANCO) · @c.NUM_CUENTA_BANCARIA · @ConciliacionBancariaReglas.TextoEstadoConciliacion(c.COD_ESTADO)</MudText>
+            @if (Cerrable)
+            {
+                <MudDatePicker Variant="Variant.Outlined" Label="Fecha de corte" Date="_corte" DateChanged="CambiarCorte" Editable="true" Class="mb-3" Style="max-width:240px;" data-campo="corte" />
+            }
+            @if (_resumen is { } r)
+            {
+                <table class="mtd" style="width:100%;max-width:560px;font-size:.9rem;" data-seccion="resumen">
+                    <tbody>
+                        <tr><td>Saldo del extracto @(r.FEC_ULTIMO_EXTRACTO is { } fu ? $"(al {fu:dd/MM/yyyy})" : "")</td><td style="text-align:right;" data-resumen="extracto">@Fmt(r.VAL_SALDO_EXTRACTO)</td></tr>
+                        <tr><td>(−) Movimientos del banco que no están en libros</td><td style="text-align:right;" data-resumen="pendiente-banco">@Fmt(r.VAL_PENDIENTE_BANCO)</td></tr>
+                        <tr><td>(+) Operaciones de libros que no están en el banco (en tránsito)</td><td style="text-align:right;" data-resumen="transito">@Fmt(r.VAL_TRANSITO_LIBROS)</td></tr>
+                        <tr><td><b>Saldo ajustado del banco</b></td><td style="text-align:right;" data-resumen="ajustado"><b>@Fmt(r.VAL_SALDO_AJUSTADO)</b></td></tr>
+                        <tr><td><b>Saldo de libros</b></td><td style="text-align:right;" data-resumen="libros"><b>@Fmt(r.VAL_SALDO_LIBROS)</b></td></tr>
+                        <tr><td>Diferencia</td><td style="text-align:right;" data-resumen="diferencia">@Fmt(r.VAL_DIFERENCIA)</td></tr>
+                    </tbody>
+                </table>
+                @if (r.CAN_LINEAS_POR_RESOLVER > 0)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2" data-aviso="por-resolver">Quedan @r.CAN_LINEAS_POR_RESOLVER líneas del banco por resolver (pendientes o sugeridas): concílialas, ajústalas o ignóralas antes de cerrar.</MudAlert>
+                }
+                @if (Cerrable && r.VAL_DIFERENCIA is { } d && d != 0)
+                {
+                    <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2" data-aviso="diferencia">El saldo ajustado del banco no coincide con el de libros. Revisa el saldo inicial de la cuenta o cierra permitiendo la diferencia.</MudAlert>
+                    <MudCheckBox T="bool" @bind-Value="_permitir" Label="Cerrar aunque haya diferencia" data-campo="permitir" />
+                }
+            }
+            <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">Cruces (@_doc.Detalle.Select(x => x.NUM_GRUPO).Distinct().Count())</MudText>
+            <div style="max-height:260px;overflow:auto;border:1px solid var(--line);">
+                <table class="mtd" style="width:100%;font-size:.85rem;">
+                    <thead><tr><th>Grupo</th><th>Cruce</th><th>Origen</th><th>Fecha</th><th>Detalle</th><th style="text-align:right;">Importe</th></tr></thead>
+                    <tbody>
+                        @foreach (var x in _doc.Detalle)
+                        {
+                            <tr data-grupo="@x.NUM_GRUPO"><td>@x.NUM_GRUPO</td><td>@ConciliacionBancariaReglas.TextoMatch(x.COD_TIPO_MATCH)</td>
+                                <td>@(x.NUM_LINEA is not null ? $"Banco · extracto {x.NUM_EXTRACTO:0} línea {x.NUM_LINEA}" : $"Libros · operación {x.NUM_OPERACION:0}")</td>
+                                <td>@x.FEC?.ToString("dd/MM/yyyy")</td><td>@x.DES_DETALLE</td><td style="text-align:right;">@x.VAL_CONCILIADO.ToString("N2", CultureInfo.InvariantCulture)</td></tr>
+                        }
+                        @if (_doc.Detalle.Count == 0) { <tr><td colspan="6" style="opacity:.6;padding:12px;" data-aviso="sin-cruces">Todavía no hay cruces en esta conciliación.</td></tr> }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Close(DialogResult.Ok(false)))" data-campo="cerrar">Cerrar ventana</MudButton>
+        @if (Cerrable)
+        {
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_saving || !PuedeCerrar)" OnClick="CerrarConciliacion" data-campo="confirmar-cierre">Cerrar conciliación</MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public decimal NumConciliacion { get; set; }
+    /// <summary>Cerrar: muestra el boton de cierre (si la conciliacion esta abierta). Consultar: solo lectura.</summary>
+    [Parameter] public bool ParaCerrar { get; set; }
+
+    private ConciliacionDocumento? _doc;
+    private ConciliacionResumen? _resumen;
+    private DateTime? _corte;
+    private bool _permitir, _saving;
+
+    private bool Cerrable => ParaCerrar && _doc?.Cabecera.COD_ESTADO == "ABI";
+    private bool PuedeCerrar => _resumen is { VAL_SALDO_EXTRACTO: not null, CAN_LINEAS_POR_RESOLVER: 0 } r && (r.VAL_DIFERENCIA is null or 0 || _permitir);
+    private static string Fmt(decimal? v) => v?.ToString("N2", CultureInfo.InvariantCulture) ?? "—";
+
+    protected override async Task OnInitializedAsync()
+    {
+        _doc = await Http.SafeGetAsync<ConciliacionDocumento>($"{ApiRoutes.Finanzas.ConciliacionBancaria}/conciliaciones/{NumConciliacion:0}") ?? new ConciliacionDocumento();
+        var c = _doc.Cabecera;
+        if (string.IsNullOrEmpty(c.COD_BANCO)) return;
+        if (c.COD_ESTADO == "CER") { _corte = c.FEC_CORTE; await CargarResumen(); return; }
+        // abierta: el corte propuesto es la fecha del ultimo extracto de la cuenta
+        await CargarResumen();
+        if (_resumen?.FEC_ULTIMO_EXTRACTO is { } fu) { _corte = fu; await CargarResumen(); }
+    }
+
+    private async Task CambiarCorte(DateTime? v) { _corte = v; await CargarResumen(); }
+
+    private async Task CargarResumen()
+    {
+        var c = _doc!.Cabecera;
+        var q = $"{ApiRoutes.Finanzas.ConciliacionBancaria}/resumen?COD_BANCO={Uri.EscapeDataString(c.COD_BANCO ?? "")}&NUM_CUENTA_BANCARIA={Uri.EscapeDataString(c.NUM_CUENTA_BANCARIA ?? "")}" + (_corte is { } f ? $"&FEC_CORTE={f:yyyy-MM-dd}" : "");
+        _resumen = await Http.SafeGetAsync<ConciliacionResumen>(q);
+    }
+
+    private async Task CerrarConciliacion()
+    {
+        _saving = true;
+        var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Finanzas.ConciliacionBancaria}/conciliaciones/{NumConciliacion:0}/cerrar", new ConciliacionCerrarDto { FEC_CORTE = _corte, FLG_PERMITIR_DIFERENCIA = _permitir });
+        _saving = false;
+        if (resp.IsSuccessStatusCode) { Snackbar.Add("Conciliación cerrada.", Severity.Success); MudDialog.Close(DialogResult.Ok(true)); }
+        else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ConciliacionDialog), nameof(CerrarConciliacion));
+    }
+}

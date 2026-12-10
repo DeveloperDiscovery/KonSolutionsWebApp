@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 
 namespace KONSolutions.Shared.Models.Seguridad;
 
@@ -18,6 +18,8 @@ public class Perfil
     public int?    COD_TIPO_ESTADO          { get; set; }
     public int?    COD_ESTADO               { get; set; }
     public string? DES_ESTADO               { get; set; }
+    public string? DES_BACKCOLOR { get; set; }
+    public string? DES_FORECOLOR { get; set; }
     public string? COD_USUARIO_REGISTRO       { get; set; }
     public string? COD_ESTACION_REGISTRO      { get; set; }
     public DateTime? FEC_REGISTRO              { get; set; }
@@ -60,6 +62,8 @@ public class Rol
     public int?    COD_TIPO_ESTADO { get; set; }
     public int?    COD_ESTADO      { get; set; }
     public string? DES_ESTADO      { get; set; }
+    public string? DES_BACKCOLOR { get; set; }
+    public string? DES_FORECOLOR { get; set; }
     public string? COD_USUARIO_REGISTRO       { get; set; }
     public string? COD_ESTACION_REGISTRO      { get; set; }
     public DateTime? FEC_REGISTRO             { get; set; }
