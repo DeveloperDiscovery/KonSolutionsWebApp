@@ -1,0 +1,128 @@
+@using System.Globalization
+@using KONSolutions.Shared.Models.Finanzas
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+@* Carga del extracto del banco a la tabla intermedia: se lee el CSV con el formato del banco, se ve una vista previa y recien al aceptar se guarda. Nada toca las operaciones hasta conciliar. *@
+<MudDialog>
+    <DialogContent>
+        <AriaCombo TItem="ComboboxItem" Items="_cuentas" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_cuenta" ValueChanged="CambiarCuenta" Label="Cuenta bancaria" Obligatorio="true" Class="mb-3" />
+        <AriaCombo TItem="ComboboxItem" Items="_formatos" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_formato" ValueChanged="CambiarFormato" Label="Formato del archivo" Obligatorio="true" Class="mb-3" />
+        <div class="d-flex align-center gap-3 mb-3">
+            <MudFileUpload T="IBrowserFile" Accept=".csv,.txt" FilesChanged="LeerArchivo">
+                <ActivatorContent><MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.UploadFile" data-campo="elegir-archivo">Elegir archivo CSV</MudButton></ActivatorContent>
+            </MudFileUpload>
+            <MudText Class="mono" Style="opacity:.7;" data-campo="nombre-archivo">@(string.IsNullOrEmpty(_nombre) ? "Ningún archivo" : _nombre)</MudText>
+        </div>
+        <MudTextField T="string" Value="_texto" ValueChanged="CambiarTexto" Immediate="true" Label="O pega aquí el contenido del archivo" Variant="Variant.Outlined" Lines="4" Class="mb-3" data-campo="texto" />
+
+        @if (_leido is not null)
+        {
+            <div class="mb-3" data-seccion="previa">
+                <MudText Typo="Typo.subtitle2" data-campo="resumen-lectura">@_leido.Lineas.Count movimientos · cargos @_cargos.ToString("N2", CultureInfo.InvariantCulture) · abonos @_abonos.ToString("N2", CultureInfo.InvariantCulture)@(_leido.Lineas.Count > 0 ? $" · del {_leido.Lineas.Min(l => l.FEC_MOVIMIENTO):dd/MM/yyyy} al {_leido.Lineas.Max(l => l.FEC_MOVIMIENTO):dd/MM/yyyy}" : "")</MudText>
+                @if (_leido.Errores.Count > 0)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="my-2" data-aviso="errores-lectura">
+                        @foreach (var e in _leido.Errores.Take(8)) { <div>@e</div> }
+                        @if (_leido.Errores.Count > 8) { <div>… y @(_leido.Errores.Count - 8) más.</div> }
+                    </MudAlert>
+                }
+                @if (_leido.Lineas.Count > 0)
+                {
+                    <div style="max-height:220px;overflow:auto;" data-seccion="vista-previa">
+                        <table class="mtd" style="width:100%;font-size:.85rem;">
+                            <thead><tr><th>Fecha</th><th>Glosa</th><th>N°</th><th style="text-align:right;">Cargo</th><th style="text-align:right;">Abono</th><th style="text-align:right;">Saldo</th></tr></thead>
+                            <tbody>
+                                @foreach (var l in _leido.Lineas.Take(8))
+                                {
+                                    <tr data-linea-previa><td>@l.FEC_MOVIMIENTO?.ToString("dd/MM/yyyy")</td><td>@l.DES_GLOSA</td><td>@l.NUM_OPERACION_BANCARIA</td>
+                                        <td style="text-align:right;">@(l.VAL_CARGO > 0 ? l.VAL_CARGO.ToString("N2", CultureInfo.InvariantCulture) : "")</td>
+                                        <td style="text-align:right;">@(l.VAL_ABONO > 0 ? l.VAL_ABONO.ToString("N2", CultureInfo.InvariantCulture) : "")</td>
+                                        <td style="text-align:right;">@(l.VAL_SALDO?.ToString("N2", CultureInfo.InvariantCulture))</td></tr>
+                                }
+                            </tbody>
+                        </table>
+                        @if (_leido.Lineas.Count > 8) { <MudText Class="mono" Style="opacity:.6;font-size:.8rem;">… y @(_leido.Lineas.Count - 8) movimientos más.</MudText> }
+                    </div>
+                }
+            </div>
+            <div class="d-flex gap-3">
+                <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_saldoInicial" Format="0.00" Label="Saldo inicial del extracto" HideSpinButtons="true" Culture="@CultureInfo.InvariantCulture" data-campo="saldo-inicial" />
+                <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_saldoFinal" Format="0.00" Label="Saldo final del extracto" HideSpinButtons="true" Culture="@CultureInfo.InvariantCulture" data-campo="saldo-final" />
+            </div>
+            @if (Descuadre is { } d)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2" data-aviso="no-cuadra">El archivo no cuadra: saldo inicial + abonos − cargos da @((_saldoInicial!.Value + _abonos - _cargos).ToString("N2", CultureInfo.InvariantCulture)) y el saldo final es @_saldoFinal!.Value.ToString("N2", CultureInfo.InvariantCulture) (diferencia @d.ToString("N2", CultureInfo.InvariantCulture)). Revisa que el archivo esté completo.</MudAlert>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Cancel())">Cancelar</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(_saving || !Listo)" OnClick="Cargar" data-campo="confirmar-carga">Cargar extracto</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public ConciliacionCombos Combos { get; set; } = new();
+
+    private string? _cuenta, _formato;
+    private string _texto = "", _nombre = "";
+    private ExtractoLeido? _leido;
+    private decimal? _saldoInicial, _saldoFinal;
+    private decimal _cargos, _abonos;
+    private bool _saving;
+
+    private List<ComboboxItem> _cuentas => Combos.CUENTAS.Select(c => new ComboboxItem { Id = $"{c.COD_BANCO}|{c.NUM_CUENTA_BANCARIA}", Texto = $"{c.DES_BANCO ?? c.COD_BANCO} · {c.NUM_CUENTA_BANCARIA} · {c.COD_MONEDA}" }).ToList();
+    private List<ConciliacionFormato> _formatosCuenta => Combos.FORMATOS.Where(f => string.IsNullOrWhiteSpace(f.COD_BANCO) || string.IsNullOrWhiteSpace(_cuenta) || f.COD_BANCO == _cuenta.Split('|')[0]).ToList();
+    private List<ComboboxItem> _formatos => _formatosCuenta.Select(f => new ComboboxItem { Id = f.COD_FORMATO.ToString(), Texto = f.DES_FORMATO }).ToList();
+    private ConciliacionFormato? Formato => Combos.FORMATOS.FirstOrDefault(f => f.COD_FORMATO.ToString() == _formato);
+    private bool Listo => !string.IsNullOrWhiteSpace(_cuenta) && _leido is { Lineas.Count: > 0 };
+    private decimal? Descuadre => _saldoInicial is { } i && _saldoFinal is { } f && Math.Round(i + _abonos - _cargos - f, 2) != 0 ? Math.Round(i + _abonos - _cargos - f, 2) : null;
+
+    protected override void OnInitialized() { if (Combos.FORMATOS.Count == 1) _formato = Combos.FORMATOS[0].COD_FORMATO.ToString(); }
+
+    private void CambiarCuenta(string? v) { _cuenta = v; if (Formato is null || (_formatosCuenta.All(f => f.COD_FORMATO.ToString() != _formato))) _formato = _formatosCuenta.Count == 1 ? _formatosCuenta[0].COD_FORMATO.ToString() : null; Releer(); }
+    private void CambiarFormato(string? v) { _formato = v; Releer(); }
+    private void CambiarTexto(string? v) { _texto = v ?? ""; Releer(); }
+
+    private async Task LeerArchivo(IBrowserFile? f)
+    {
+        if (f is null) return;
+        try
+        {
+            using var ms = new MemoryStream();
+            await f.OpenReadStream(5 * 1024 * 1024).CopyToAsync(ms);
+            _texto = ConciliacionBancariaReglas.Decodificar(ms.ToArray()); _nombre = f.Name;
+            Releer();
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ExtractoCargarDialog), nameof(LeerArchivo)); Snackbar.Add("No se pudo leer el archivo (máximo 5 MB).", Severity.Error); }
+    }
+
+    private void Releer()
+    {
+        _leido = null;
+        if (Formato is null || string.IsNullOrWhiteSpace(_texto)) return;
+        _leido = ConciliacionBancariaReglas.Leer(_texto, Formato);
+        _cargos = _leido.Lineas.Sum(l => l.VAL_CARGO); _abonos = _leido.Lineas.Sum(l => l.VAL_ABONO);
+        _saldoInicial = _leido.SaldoInicial; _saldoFinal = _leido.SaldoFinal;
+    }
+
+    private async Task Cargar()
+    {
+        if (_leido is null || _cuenta is null) return;
+        var p = _cuenta.Split('|');
+        _saving = true;
+        var dto = new ExtractoCargarDto { COD_BANCO = p[0], NUM_CUENTA_BANCARIA = p.Length > 1 ? p[1] : null, COD_FORMATO = int.TryParse(_formato, out var cf) ? cf : null, NOM_ARCHIVO = string.IsNullOrEmpty(_nombre) ? null : _nombre,
+            COD_HASH_ARCHIVO = ConciliacionBancariaReglas.Hash(_texto), VAL_SALDO_INICIAL = _saldoInicial, VAL_SALDO_FINAL = _saldoFinal, LINEAS = _leido.Lineas };
+        var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Finanzas.ConciliacionBancaria}/extractos", dto);
+        _saving = false;
+        if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ExtractoCargarDialog), nameof(Cargar)); return; }
+        var r = await resp.Content.ReadFromJsonAsync<ApiResponse<ExtractoCargarResultado>>();
+        var d = r?.Data;
+        Snackbar.Add(d is null ? "Extracto cargado." : $"Extracto {d.NUM_EXTRACTO:0} cargado: {d.CAN_LINEAS} movimientos" + (d.CAN_DUPLICADAS > 0 ? $", {d.CAN_DUPLICADAS} ya estaban en otro extracto (quedan ignorados)." : "."), Severity.Success);
+        MudDialog.Close(DialogResult.Ok(d?.NUM_EXTRACTO ?? 0));
+    }
+}

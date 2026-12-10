@@ -33,9 +33,9 @@ public class AnticiposPanelTests : TestContext
     (IRenderedComponent<RegistroCompraAnticiposPanel> c, FakeAnt f) Dibuja(decimal num = 5m, bool soloLectura = false, bool falla = false)
     {
         var fake = new FakeAnt { Falla = falla };
-        Services.AddMudServices(); JSInterop.Mode = JSRuntimeMode.Loose;
+        Services.AddMudServices(); Services.AddScoped<KONSolutions.Web.Services.EtiquetasService>(); Services.AddScoped<KONSolutions.Web.Services.GrillaLayoutService>(); Services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build()); JSInterop.Mode = JSRuntimeMode.Loose;
         Services.AddSingleton(new HttpClient(fake) { BaseAddress = new Uri("http://x/") });
-        Services.AddBlazoredLocalStorage(); Services.AddScoped<ErrorLogService>();
+        Services.AddBlazoredLocalStorage(); Services.AddScoped<ErrorLogService>(); Services.AddScoped<ConfigService>();
         RenderComponent<MudBlazor.MudPopoverProvider>(); RenderComponent<MudBlazor.MudSnackbarProvider>(); RenderComponent<MudBlazor.MudDialogProvider>();
         var c = RenderComponent<RegistroCompraAnticiposPanel>(p => p.Add(x => x.NumRegistro, num).Add(x => x.SoloLectura, soloLectura)
             .Add(x => x.OnCambio, Microsoft.AspNetCore.Components.EventCallback.Factory.Create(this, () => _cambios++)));

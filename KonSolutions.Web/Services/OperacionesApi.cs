@@ -13,7 +13,7 @@ public static class OperacionesApi
         {
             using var resp = await http.GetAsync(url);
             ApiResponse<T>? r = null;
-            try { r = await resp.Content.ReadFromJsonAsync<ApiResponse<T>>(); } catch { /* el cuerpo no era una respuesta de la API */ }
+            try { r = await resp.Content.ReadFromJsonAsync<ApiResponse<T>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); /* el cuerpo no era una respuesta de la API */ }
             if (resp.IsSuccessStatusCode && r is { Success: true }) return (true, r.Data, r.Message);
             var msg = string.IsNullOrWhiteSpace(r?.Message) ? $"No se pudo leer (HTTP {(int)resp.StatusCode})." : r!.Message;
             return (false, default, msg);
@@ -30,7 +30,7 @@ public static class OperacionesApi
             if (cuerpo is not null) req.Content = JsonContent.Create(cuerpo);
             using var resp = await http.SendAsync(req);
             ApiResponse<T>? r = null;
-            try { r = await resp.Content.ReadFromJsonAsync<ApiResponse<T>>(); } catch { }
+            try { r = await resp.Content.ReadFromJsonAsync<ApiResponse<T>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
             if (resp.IsSuccessStatusCode && r is { Success: true }) return (true, r.Data, r.Message);
             var msg = string.IsNullOrWhiteSpace(r?.Message) ? $"La operación no se pudo completar (HTTP {(int)resp.StatusCode})." : r!.Message;
             return (false, default, msg);

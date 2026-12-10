@@ -1,0 +1,437 @@
+@using DetModel = KONSolutions.Shared.Models.Comercial.ComercialCatalogosPreciosDetalle
+@using ComModel = KONSolutions.Shared.Models.Comercial.ComercialCatalogosPreciosDetalleCombo
+@using ProdModel = KONSolutions.Shared.Models.Comercial.ComercialCatalogoProductoFiltro
+@using CompOrigen = KONSolutions.Shared.Models.Comercial.ComercialCatalogoComboComponente
+@using System.Globalization
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+@inject ConfigService ConfigSvc
+
+@* PRECIOS DE UN CATÁLOGO. Izquierda: el precio de cada producto (CATALOGOS_PRECIOS_DETALLE), editable en la grilla; se agregan de uno en uno o POR SELECCIÓN MÚLTIPLE
+   (grupo / familia / subfamilia / tipo de producto). Derecha: los componentes del combo del producto seleccionado (CATALOGOS_PRECIOS_DETALLE_COMBO) con su CANTIDAD y su precio, editables.
+   El precio del combo se recalcula como la suma (cantidad × precio) de sus componentes cada vez que cambian; se puede cambiar a mano en la grilla. *@
+<style>
+    .kx-pr-grid { border:1px solid var(--line); position:relative; }
+    .kx-pr-grid .mud-table { height:100%; display:flex; flex-direction:column; }
+    .kx-pr-grid .mud-table-container { flex:1 1 auto; min-height:0; height:auto !important; overflow:auto; }
+</style>
+@if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)">@_error</MudAlert> }
+<MudGrid Spacing="3">
+    <MudItem xs="12" md="@(MostrarComposicion ? 7 : 12)">
+        <MudText Typo="Typo.caption" Class="mono" Style="opacity:.55;display:block;">PRODUCTOS DEL CATÁLOGO · @_detalle.Count @(_progreso ?? "")</MudText>
+        <div class="d-flex gap-2 align-center mb-2 flex-wrap">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PlaylistAdd" Disabled="@_ocupado" OnClick="AgregarPorClasificacion">Agregar por clasificación…</MudButton>
+            <div style="flex:1;min-width:220px;">
+                <AriaCombo @key="_claveProducto" TItem="ComboboxItem" Items="Enumerable.Empty<ComboboxItem>()" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)"
+                           @bind-Value="_nuevoProducto" SearchFunc="BuscarProductoNuevo" MinCharacters="2" Label="o un producto (escribe 2 letras)" Class="mb-0" />
+            </div>
+            <div style="width:130px;"><MudNumericField Culture="@CultureInfo.InvariantCulture" T="decimal?" @bind-Value="_nuevoPrecio" Label="Precio" Format="@Decimales.FormatoPrecio" Class="mb-0" /></div>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" Disabled="@(string.IsNullOrWhiteSpace(_nuevoProducto) || _ocupado)" OnClick="AgregarProducto">Agregar</MudButton>
+        </div>
+        <BarraBusqueda @bind-Value="_filtroProd" Placeholder="Buscar producto del catálogo..." DebounceInterval="150" MaxWidth="100%" Class="mb-2" />
+        <div class="kx-pr-grid" data-resizable-grid="catalogos-precios-productos">
+            <MudDataGrid T="DetModel" Items="_detalle" Dense="true" Hover="true" Striped="true" Height="100%" FixedHeader="true" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica"
+                         SortMode="SortMode.Multiple" Filterable="true" FilterMode="DataGridFilterMode.ColumnFilterMenu" QuickFilter="@FiltroProducto" RowClick="@(a => SeleccionarProducto(a.Item))" RowStyleFunc="@(RowStyle)">
+                <Columns>
+                    <PropertyColumn Property="x => x.COD_PRODUCTO" Title="Código" Width="140px" />
+                    <PropertyColumn Property="x => x.DES_PRODUCTO" Title="Producto" />
+                    <TemplateColumn Title="Combo" Sortable="true" SortBy="@(x => EsCombo(x) ? 1 : 0)" Filterable="false" Width="80px">
+                        <CellTemplate>@if (EsCombo(context.Item)) { <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">@(_todosComp.Count(c => c.COD_PRODUCTO == context.Item.COD_PRODUCTO))</MudChip> }</CellTemplate>
+                    </TemplateColumn>
+                    <TemplateColumn Title="Precio" Sortable="true" SortBy="@(x => x.PRE_UNITARIO ?? 0)" Filterable="false" Width="150px" CellStyle="text-align:right;" HeaderStyle="text-align:right;">
+                        <CellTemplate>
+                            <MudNumericField Culture="@CultureInfo.InvariantCulture" T="decimal?" Value="@context.Item.PRE_UNITARIO" ValueChanged="@(v => GuardarPrecio(context.Item, v))" Format="@Decimales.FormatoPrecio"
+                                             Margin="Margin.Dense" Class="my-1" HideSpinButtons="true" />
+                        </CellTemplate>
+                    </TemplateColumn>
+                    @if (EsPromocion)
+                    {
+                        <TemplateColumn Title="Desc. %" Sortable="true" SortBy="@(x => x.TAS_DESCUENTO ?? 0)" Filterable="false" Width="110px" CellStyle="text-align:right;" HeaderStyle="text-align:right;">
+                            <CellTemplate>
+                                <MudNumericField Culture="@CultureInfo.InvariantCulture" T="decimal?" Value="@context.Item.TAS_DESCUENTO" ValueChanged="@(v => GuardarDescuento(context.Item, v, null))" Min="0" Max="100" Format="0.##"
+                                                 Margin="Margin.Dense" Class="my-1" HideSpinButtons="true" data-campo="descuento-porcentaje" />
+                            </CellTemplate>
+                        </TemplateColumn>
+                        <TemplateColumn Title="Desc. monto" Sortable="true" SortBy="@(x => x.VAL_DESCUENTO ?? 0)" Filterable="false" Width="130px" CellStyle="text-align:right;" HeaderStyle="text-align:right;">
+                            <CellTemplate>
+                                <MudNumericField Culture="@CultureInfo.InvariantCulture" T="decimal?" Value="@context.Item.VAL_DESCUENTO" ValueChanged="@(v => GuardarDescuento(context.Item, null, v))" Min="0" Format="@Decimales.FormatoPrecio"
+                                                 Margin="Margin.Dense" Class="my-1" HideSpinButtons="true" data-campo="descuento-monto" />
+                            </CellTemplate>
+                        </TemplateColumn>
+                    }
+                    <TemplateColumn Title="" Sortable="false" Filterable="false" Width="60px">
+                        <CellTemplate>
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" Title="Quitar del catálogo" OnClick="@(() => QuitarProducto(context.Item))" />
+                        </CellTemplate>
+                    </TemplateColumn>
+                </Columns>
+                <NoRecordsContent><MudText Class="pa-6 mono" Style="opacity:.5;">Sin productos en este catálogo.</MudText></NoRecordsContent>
+                <PagerContent><MudDataGridPager T="DetModel" /></PagerContent>
+            </MudDataGrid>
+        </div>
+    </MudItem>
+    @if (MostrarComposicion)
+    {
+    <MudItem xs="12" md="5">
+        <MudText Typo="Typo.caption" Class="mono" Style="opacity:.55;display:block;">
+            COMPONENTES DEL COMBO @(_sel is null ? "" : $"· {_sel.COD_PRODUCTO} {_sel.DES_PRODUCTO}")
+        </MudText>
+        @if (_sel is not null)
+        {
+            <div class="d-flex gap-2 align-center mb-2 flex-wrap">
+                <div style="flex:1;min-width:180px;">
+                    <AriaCombo @key="_claveComponente" TItem="ComboboxItem" Items="Enumerable.Empty<ComboboxItem>()" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)"
+                               @bind-Value="_nuevoComponente" SearchFunc="BuscarComponenteNuevo" MinCharacters="2" Label="Agregar componente" Class="mb-0" />
+                </div>
+                <div style="width:85px;"><MudNumericField Culture="@CultureInfo.InvariantCulture" T="decimal?" @bind-Value="_nuevaCantidad" Label="Cant." Class="mb-0" HideSpinButtons="true" /></div>
+                <div style="width:105px;"><MudNumericField Culture="@CultureInfo.InvariantCulture" T="decimal?" @bind-Value="_nuevoPrecioComponente" Label="Precio" Format="@Decimales.FormatoPrecio" Class="mb-0" HideSpinButtons="true" /></div>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" Disabled="@(string.IsNullOrWhiteSpace(_nuevoComponente) || _ocupado)" OnClick="AgregarComponente">Agregar</MudButton>
+            </div>
+        }
+        @if (_sel is not null && _componentes.Count > 0)
+        {
+            var suma = _componentes.Sum(Subtotal);
+            <div class="d-flex align-center gap-2 mb-1 flex-wrap">
+                <MudText Class="mono" Style="opacity:.7;font-size:.78rem;">
+                    Suma de componentes (cantidad × precio): @suma.ToString("N2", CultureInfo.InvariantCulture) · precio del combo: @((_sel.PRE_UNITARIO ?? 0).ToString("N2", CultureInfo.InvariantCulture))
+                    @if (suma != (_sel.PRE_UNITARIO ?? 0)) { <span style="color:var(--mud-palette-warning);"> (no coinciden)</span> }
+                </MudText>
+                @if (suma != (_sel.PRE_UNITARIO ?? 0)) { <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => GuardarPrecio(_sel, suma))">Usar la suma como precio del combo</MudButton> }
+            </div>
+        }
+        <BarraBusqueda @bind-Value="_filtroComp" Placeholder="Buscar componente..." DebounceInterval="150" MaxWidth="100%" Class="mb-2" />
+        <div class="kx-pr-grid" data-resizable-grid="catalogos-precios-composicion">
+            <MudDataGrid T="ComModel" Items="_componentes" Dense="true" Hover="true" Striped="true" Height="100%" FixedHeader="true" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica" SortMode="SortMode.Multiple" Filterable="true" FilterMode="DataGridFilterMode.ColumnFilterMenu" QuickFilter="@FiltroComponente">
+                <Columns>
+                    <PropertyColumn Property="x => x.COD_PRODUCTO_COMBO" Title="Código" Width="110px" />
+                    <PropertyColumn Property="x => x.DES_PRODUCTO" Title="Componente" />
+                    <TemplateColumn Title="Cant." Sortable="true" SortBy="@(x => x.CAN_PRODUCTO_COMBO ?? 1)" Filterable="false" Width="95px">
+                        <CellTemplate>
+                            <MudNumericField Culture="@CultureInfo.InvariantCulture" T="decimal?" Value="@(context.Item.CAN_PRODUCTO_COMBO ?? 1)" ValueChanged="@(v => GuardarComponente(context.Item, v, context.Item.PRE_UNITARIO))" Margin="Margin.Dense" Class="my-1" HideSpinButtons="true" />
+                        </CellTemplate>
+                    </TemplateColumn>
+                    <TemplateColumn Title="Precio" Sortable="true" SortBy="@(x => x.PRE_UNITARIO ?? 0)" Filterable="false" Width="110px">
+                        <CellTemplate>
+                            <MudNumericField Culture="@CultureInfo.InvariantCulture" T="decimal?" Value="@context.Item.PRE_UNITARIO" ValueChanged="@(v => GuardarComponente(context.Item, context.Item.CAN_PRODUCTO_COMBO, v))" Format="@Decimales.FormatoPrecio"
+                                             Margin="Margin.Dense" Class="my-1" HideSpinButtons="true" />
+                        </CellTemplate>
+                    </TemplateColumn>
+                    <TemplateColumn Title="Cambiable" Sortable="true" SortBy="@(x => x.FLG_CAMBIO ? 1 : 0)" Filterable="false" Width="95px" CellStyle="text-align:center;">
+                        <CellTemplate>
+                            <MudTooltip Text="Se puede cambiar por otro producto de su misma sub familia (al ingresar la comanda y mientras no se entregue)">
+                                <MudCheckBox T="bool" Value="@context.Item.FLG_CAMBIO" ValueChanged="@(v => CambiarFlag(context.Item, v))" Color="Color.Primary" Size="Size.Small" Class="my-0" data-flg-cambio="@context.Item.COD_PRODUCTO_COMBO" />
+                            </MudTooltip>
+                        </CellTemplate>
+                    </TemplateColumn>
+                    <TemplateColumn Title="Subtotal" Sortable="true" SortBy="@(x => Subtotal(x))" Filterable="false" Width="90px" CellStyle="text-align:right;">
+                        <CellTemplate>@Subtotal(context.Item).ToString("N2", CultureInfo.InvariantCulture)</CellTemplate>
+                    </TemplateColumn>
+                    <TemplateColumn Title="" Sortable="false" Filterable="false" Width="55px">
+                        <CellTemplate>
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" Title="Quitar componente" OnClick="@(() => QuitarComponente(context.Item))" />
+                        </CellTemplate>
+                    </TemplateColumn>
+                </Columns>
+                <NoRecordsContent><MudText Class="pa-6 mono" Style="opacity:.5;">@(_sel is null ? "Selecciona un producto de la izquierda." : "Este combo todavía no tiene componentes: agrégalos arriba.")</MudText></NoRecordsContent>
+                <PagerContent><MudDataGridPager T="ComModel" /></PagerContent>
+            </MudDataGrid>
+        </div>
+    </MudItem>
+    }
+</MudGrid>
+
+@code {
+    [Parameter] public int NumCatalogo { get; set; }
+    [Parameter] public string? DesCatalogo { get; set; }
+    [Parameter] public string? CodMoneda { get; set; }
+    /// <summary>Si el catálogo es una promoción: cada línea puede llevar un % o un monto de descuento en vez de un precio fijo (uno solo de los tres).</summary>
+    [Parameter] public bool EsPromocion { get; set; }
+    /// <summary>Estado del catálogo: los productos nuevos nacen con él.</summary>
+    [Parameter] public int? CodTipoEstado { get; set; }
+    [Parameter] public int? CodEstado { get; set; }
+    [Parameter] public string AltoGrilla { get; set; } = "40vh";
+
+    private List<DetModel> _detalle = new();
+    private List<ComModel> _todosComp = new();     // los componentes de todos los combos del catalogo (una sola lectura)
+    private List<ComModel> _componentes = new();   // los del producto seleccionado
+    private DetModel? _sel;
+    private string? _nuevoProducto, _nuevoComponente, _error, _progreso;
+    private decimal? _nuevoPrecio, _nuevoPrecioComponente, _nuevaCantidad = 1;
+    private int _claveProducto, _claveComponente, _numCargado = -1;
+    private bool _ocupado;
+    private string? _filtroProd, _filtroComp;
+
+    private bool FiltroProducto(DetModel d) => Coincide(_filtroProd, d.COD_PRODUCTO, d.DES_PRODUCTO);
+    private bool FiltroComponente(ComModel c) => Coincide(_filtroComp, c.COD_PRODUCTO_COMBO, c.DES_PRODUCTO);
+    private static bool Coincide(string? texto, params string?[] campos) =>
+        string.IsNullOrWhiteSpace(texto) || campos.Any(x => x is not null && x.Contains(texto.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Si la pantalla cambia el catálogo seleccionado, se recarga el detalle.</summary>
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_numCargado == NumCatalogo) return;
+        _numCargado = NumCatalogo; _sel = null; _componentes = new(); _error = null;
+        await CargarDetalle();
+    }
+
+    private string? RowStyle(DetModel x, int _) => _sel is not null && _sel.COD_PRODUCTO == x.COD_PRODUCTO ? "background:var(--mud-palette-action-default-hover);" : null;
+    // combo = lo que dice la configuración general / las reglas del sub canal (endpoint productos-combo) o lo que ya tiene componentes
+    private HashSet<string> _combos = new();
+    private bool EsCombo(DetModel d) => _combos.Contains(d.COD_PRODUCTO) || _todosComp.Any(c => c.COD_PRODUCTO == d.COD_PRODUCTO);
+    /// <summary>La grilla de composición aparece sola al posicionarse en un producto combo.</summary>
+    private bool MostrarComposicion => _sel is not null && EsCombo(_sel);
+    private static decimal Subtotal(ComModel c) => (c.CAN_PRODUCTO_COMBO ?? 1) * (c.PRE_UNITARIO ?? 0);
+
+    private async Task CargarDetalle()
+    {
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<DetModel>>>($"{ApiRoutes.Comercial.CatalogosPreciosDetalle}?numCatalogoPrecios={NumCatalogo}");
+            _detalle = r?.Data ?? new();
+            var c = await Http.GetFromJsonAsync<ApiResponse<List<ComModel>>>($"{ApiRoutes.Comercial.CatalogosPreciosDetalleCombo}?numCatalogoPrecios={NumCatalogo}");
+            _todosComp = c?.Data ?? new();
+            var pc = await Http.GetFromJsonAsync<ApiResponse<List<string>>>($"{ApiRoutes.Comercial.CatalogosPrecios}/{NumCatalogo}/productos-combo");
+            _combos = (pc?.Data ?? new()).ToHashSet();
+            if (_sel is not null) _sel = _detalle.FirstOrDefault(x => x.COD_PRODUCTO == _sel.COD_PRODUCTO);
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialCatalogosPreciosDetallePanel), nameof(CargarDetalle)); _error = "No se pudieron cargar los precios."; }
+        FiltrarComponentes();
+    }
+
+    private void FiltrarComponentes() => _componentes = _sel is null ? new() : _todosComp.Where(c => c.COD_PRODUCTO == _sel.COD_PRODUCTO).ToList();
+
+    private async Task RecargarComponentes()
+    {
+        try
+        {
+            var c = await Http.GetFromJsonAsync<ApiResponse<List<ComModel>>>($"{ApiRoutes.Comercial.CatalogosPreciosDetalleCombo}?numCatalogoPrecios={NumCatalogo}");
+            _todosComp = c?.Data ?? new();
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialCatalogosPreciosDetallePanel), nameof(RecargarComponentes)); _error = "No se pudieron cargar los componentes."; }
+        FiltrarComponentes();
+    }
+
+    private async Task SeleccionarProducto(DetModel d)
+    {
+        _sel = d; _nuevoComponente = null; _nuevoPrecioComponente = null; _nuevaCantidad = 1; _claveComponente++; FiltrarComponentes();
+        // un combo sin componentes en el catálogo toma los de su composición (diseño): cantidad = consumo; precio = el que ya tenga cada uno en el catálogo
+        if (EsCombo(d) && _componentes.Count == 0 && !_ocupado) await CompletarComponentes(d);
+    }
+
+    /// <summary>Copia la composición (diseño) del combo al catálogo y deja el precio del combo como la suma (cantidad × precio) de sus componentes; después se editan precio y cantidad.</summary>
+    private async Task CompletarComponentes(DetModel p)
+    {
+        _ocupado = true;
+        try
+        {
+            var comp = (await Http.GetFromJsonAsync<ApiResponse<List<CompOrigen>>>($"{ApiRoutes.Comercial.CatalogosPrecios}/combo-componentes/{Uri.EscapeDataString(p.COD_PRODUCTO)}"))?.Data ?? new();
+            foreach (var c in comp)
+            {
+                var existente = _detalle.FirstOrDefault(x => x.COD_PRODUCTO == c.COD_PRODUCTO_COMPONENTE)?.PRE_UNITARIO;
+                var cuerpo = new { NUM_CATALOGO_PRECIOS = NumCatalogo, p.COD_PRODUCTO, COD_PRODUCTO_COMBO = c.COD_PRODUCTO_COMPONENTE, PRE_UNITARIO = existente, CAN_PRODUCTO_COMBO = c.CAN_CONSUMO ?? 1 };
+                var rc = await Http.PostAsJsonAsync(ApiRoutes.Comercial.CatalogosPreciosDetalleCombo, cuerpo);
+                if (!rc.IsSuccessStatusCode) { _error = $"{p.COD_PRODUCTO} / {c.COD_PRODUCTO_COMPONENTE}: {await MensajeAsync(rc)}"; break; }
+            }
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialCatalogosPreciosDetallePanel), nameof(CompletarComponentes)); _error = "No se pudo cargar la composición del combo."; }
+        finally { _ocupado = false; }
+        await RecargarComponentes(); await RecalcularCombo();
+    }
+
+    /// <summary>Productos nuevos: solo los que todavía NO están en el catálogo.</summary>
+    private async Task<IEnumerable<ComboboxItem>> BuscarProductoNuevo(string? texto, CancellationToken ct)
+    {
+        var ya = _detalle.Select(x => x.COD_PRODUCTO).ToHashSet();
+        return (await BuscarProducto(texto, ct)).Where(x => !ya.Contains(x.Id)).ToList();
+    }
+
+    /// <summary>Componentes: no el combo mismo ni los que ya lleva.</summary>
+    private async Task<IEnumerable<ComboboxItem>> BuscarComponenteNuevo(string? texto, CancellationToken ct)
+    {
+        var ya = _componentes.Select(x => x.COD_PRODUCTO_COMBO).ToHashSet();
+        return (await BuscarProducto(texto, ct)).Where(x => !ya.Contains(x.Id) && x.Id != _sel?.COD_PRODUCTO).ToList();
+    }
+
+    private async Task<IEnumerable<ComboboxItem>> BuscarProducto(string? texto, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(texto) || texto.Trim().Length < 2) return Enumerable.Empty<ComboboxItem>();
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<KONSolutions.Shared.Models.Estandar.Productos>>>($"{ApiRoutes.Estandar.ProductosSearch}?search={Uri.EscapeDataString(texto.Trim())}", ct);
+            return (r?.Data ?? new()).Select(p => new ComboboxItem { Id = p.COD_PRODUCTO, Texto = $"{p.COD_PRODUCTO} — {p.DES_PRODUCTO}" }).Take(30).ToList();
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialCatalogosPreciosDetallePanel), nameof(BuscarProducto)); return Enumerable.Empty<ComboboxItem>(); }
+    }
+
+    private async Task<bool> Enviar(Func<Task<HttpResponseMessage>> envio, string ok)
+    {
+        _error = null; _ocupado = true;
+        try
+        {
+            var resp = await envio();
+            if (resp.IsSuccessStatusCode) { if (!string.IsNullOrEmpty(ok)) Snackbar.Add(ok, Severity.Success); return true; }
+            _error = await MensajeAsync(resp);
+            return false;
+        }
+        finally { _ocupado = false; }
+    }
+
+    private static async Task<string> MensajeAsync(HttpResponseMessage resp)
+    {
+        try { var r = await resp.Content.ReadFromJsonAsync<ApiResponse<object>>(); if (!string.IsNullOrWhiteSpace(r?.Message)) return r!.Message!; } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+        return $"No se pudo guardar ({(int)resp.StatusCode}).";
+    }
+
+    private object Cuerpo(DetModel d, decimal? precio) => new
+    {
+        NUM_CATALOGO_PRECIOS = NumCatalogo, d.COD_PRODUCTO, d.COD_SKU_INTERMEDIARIO, d.DES_SKU_INTERMEDIARIO, PRE_UNITARIO = precio,
+        // precio fijo, % o monto de descuento: uno solo de los tres; si hay precio, los descuentos van vacíos
+        TAS_DESCUENTO = precio is null ? d.TAS_DESCUENTO : null, VAL_DESCUENTO = precio is null ? d.VAL_DESCUENTO : null,
+        COD_TIPO_ESTADO = d.COD_TIPO_ESTADO ?? CodTipoEstado, COD_ESTADO = d.COD_ESTADO ?? CodEstado
+    };
+
+    /// <summary>Guarda el descuento de una línea de promoción: al poner uno (% o monto) se quitan el precio fijo y el otro descuento.</summary>
+    private async Task GuardarDescuento(DetModel d, decimal? porcentaje, decimal? monto)
+    {
+        if (porcentaje == d.TAS_DESCUENTO && monto == d.VAL_DESCUENTO) return;
+        var n = new DetModel { COD_PRODUCTO = d.COD_PRODUCTO, COD_SKU_INTERMEDIARIO = d.COD_SKU_INTERMEDIARIO, DES_SKU_INTERMEDIARIO = d.DES_SKU_INTERMEDIARIO,
+            COD_TIPO_ESTADO = d.COD_TIPO_ESTADO, COD_ESTADO = d.COD_ESTADO, TAS_DESCUENTO = porcentaje, VAL_DESCUENTO = monto };
+        if (await Enviar(() => Http.PutAsJsonAsync(ApiRoutes.Comercial.CatalogosPreciosDetalle, Cuerpo(n, null)), "Descuento guardado."))
+        { d.TAS_DESCUENTO = porcentaje; d.VAL_DESCUENTO = monto; if (porcentaje is not null || monto is not null) d.PRE_UNITARIO = null; }
+        StateHasChanged();
+    }
+
+    // ---------- productos ----------
+    private async Task AgregarProducto()
+    {
+        if (string.IsNullOrWhiteSpace(_nuevoProducto)) return;
+        if (_detalle.Any(x => x.COD_PRODUCTO == _nuevoProducto)) { _error = "Ese producto ya está en el catálogo."; return; }
+        var d = new DetModel { COD_PRODUCTO = _nuevoProducto };
+        if (await Enviar(() => Http.PostAsJsonAsync(ApiRoutes.Comercial.CatalogosPreciosDetalle, Cuerpo(d, _nuevoPrecio)), "Producto agregado."))
+        {
+            var codNuevo = d.COD_PRODUCTO;
+            _nuevoProducto = null; _nuevoPrecio = null; _claveProducto++;
+            await CargarDetalle();
+            var nuevo = _detalle.FirstOrDefault(x => x.COD_PRODUCTO == codNuevo);
+            if (nuevo is not null && EsCombo(nuevo)) { _sel = nuevo; FiltrarComponentes(); await CompletarComponentes(nuevo); }
+        }
+    }
+
+    /// <summary>SELECCIÓN MÚLTIPLE: elige productos por grupo / familia / subfamilia / tipo y los agrega todos; los combos entran con los componentes de su composición.</summary>
+    private async Task AgregarPorClasificacion()
+    {
+        var dlg = await DialogService.ShowAsync<ComercialCatalogosPreciosAgregarDialog>("Agregar productos",
+            new DialogParameters { ["NumCatalogo"] = NumCatalogo }, new DialogOptions { MaxWidth = MaxWidth.ExtraLarge, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        var res = await dlg.Result;
+        if (res is null || res.Canceled || res.Data is not List<ProdModel> lista || lista.Count == 0) return;
+        _ocupado = true; int n = 0, comb = 0;
+        try
+        {
+            foreach (var p in lista)
+            {
+                _progreso = $"· agregando {++n} de {lista.Count}…"; StateHasChanged();
+                var d = new DetModel { COD_PRODUCTO = p.COD_PRODUCTO };
+                var resp = await Http.PostAsJsonAsync(ApiRoutes.Comercial.CatalogosPreciosDetalle, Cuerpo(d, null));
+                if (!resp.IsSuccessStatusCode) { _error = $"{p.COD_PRODUCTO}: {await MensajeAsync(resp)}"; break; }
+                if (!p.FLG_COMBO) continue;
+                // combo: sus componentes salen de su composicion (cantidad = consumo del diseno); el precio de cada uno es el que ya tenga en este catalogo, si lo tiene
+                var comp = (await Http.GetFromJsonAsync<ApiResponse<List<CompOrigen>>>($"{ApiRoutes.Comercial.CatalogosPrecios}/combo-componentes/{Uri.EscapeDataString(p.COD_PRODUCTO)}"))?.Data ?? new();
+                decimal suma = 0;
+                foreach (var c in comp)
+                {
+                    var existente = _detalle.FirstOrDefault(x => x.COD_PRODUCTO == c.COD_PRODUCTO_COMPONENTE)?.PRE_UNITARIO;
+                    var cuerpo = new { NUM_CATALOGO_PRECIOS = NumCatalogo, p.COD_PRODUCTO, COD_PRODUCTO_COMBO = c.COD_PRODUCTO_COMPONENTE, PRE_UNITARIO = existente, CAN_PRODUCTO_COMBO = c.CAN_CONSUMO ?? 1 };
+                    var rc = await Http.PostAsJsonAsync(ApiRoutes.Comercial.CatalogosPreciosDetalleCombo, cuerpo);
+                    if (!rc.IsSuccessStatusCode) { _error = $"{p.COD_PRODUCTO} / {c.COD_PRODUCTO_COMPONENTE}: {await MensajeAsync(rc)}"; break; }
+                    suma += (c.CAN_CONSUMO ?? 1) * (existente ?? 0);
+                }
+                if (suma > 0) await Http.PutAsJsonAsync(ApiRoutes.Comercial.CatalogosPreciosDetalle, Cuerpo(d, suma));
+                comb++;
+            }
+            Snackbar.Add($"{n} producto(s) agregado(s){(comb > 0 ? $", {comb} combo(s) con sus componentes" : "")}.", Severity.Success);
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialCatalogosPreciosDetallePanel), nameof(AgregarPorClasificacion)); _error = "No se pudieron agregar todos los productos."; }
+        finally { _ocupado = false; _progreso = null; }
+        await CargarDetalle();
+    }
+
+    private async Task GuardarPrecio(DetModel d, decimal? precio)
+    {
+        if (precio == d.PRE_UNITARIO) return;
+        if (await Enviar(() => Http.PutAsJsonAsync(ApiRoutes.Comercial.CatalogosPreciosDetalle, Cuerpo(d, precio)), "Precio guardado.")) { d.PRE_UNITARIO = precio; if (precio is not null) { d.TAS_DESCUENTO = null; d.VAL_DESCUENTO = null; } }
+        else await CargarDetalle();
+    }
+
+    private async Task QuitarProducto(DetModel d)
+    {
+        var ok = await DialogService.ShowMessageBox("Quitar del catálogo", $"Se quita {d.COD_PRODUCTO} {d.DES_PRODUCTO} y sus componentes de combo. ¿Continuar?", yesText: "Quitar", cancelText: "Cancelar");
+        if (ok != true) return;
+        // los componentes dependen del producto: primero ellos
+        foreach (var c in _todosComp.Where(x => x.COD_PRODUCTO == d.COD_PRODUCTO).ToList())
+            if (!await Enviar(() => Http.DeleteAsync($"{ApiRoutes.Comercial.CatalogosPreciosDetalleCombo}/{NumCatalogo}/{Uri.EscapeDataString(c.COD_PRODUCTO)}/{Uri.EscapeDataString(c.COD_PRODUCTO_COMBO)}"), "")) return;
+        if (await Enviar(() => Http.DeleteAsync($"{ApiRoutes.Comercial.CatalogosPreciosDetalle}/{NumCatalogo}/{Uri.EscapeDataString(d.COD_PRODUCTO)}"), "Producto quitado."))
+        {
+            if (_sel?.COD_PRODUCTO == d.COD_PRODUCTO) _sel = null;
+            await CargarDetalle();
+        }
+    }
+
+    // ---------- componentes del combo ----------
+    private object CuerpoComponente(ComModel c, decimal? cantidad, decimal? precio) => new
+    {
+        NUM_CATALOGO_PRECIOS = NumCatalogo, c.COD_PRODUCTO, c.COD_PRODUCTO_COMBO, c.COD_SKU_INTERMEDIARIO, c.DES_SKU_INTERMEDIARIO, PRE_UNITARIO = precio, CAN_PRODUCTO_COMBO = cantidad, FLG_CAMBIO = c.FLG_CAMBIO
+    };
+
+    /// <summary>El precio del combo lo define la suma (cantidad × precio) de sus componentes: se recalcula cada vez que cambian.</summary>
+    private async Task RecalcularCombo()
+    {
+        if (_sel is null) return;
+        var suma = _todosComp.Where(c => c.COD_PRODUCTO == _sel.COD_PRODUCTO).Sum(Subtotal);
+        var d = _detalle.FirstOrDefault(x => x.COD_PRODUCTO == _sel.COD_PRODUCTO);
+        if (d is null || (d.PRE_UNITARIO ?? 0) == suma) return;
+        var resp = await Http.PutAsJsonAsync(ApiRoutes.Comercial.CatalogosPreciosDetalle, Cuerpo(d, suma));
+        if (resp.IsSuccessStatusCode) d.PRE_UNITARIO = suma;
+    }
+
+    private async Task AgregarComponente()
+    {
+        if (_sel is null || string.IsNullOrWhiteSpace(_nuevoComponente)) return;
+        if (_nuevoComponente == _sel.COD_PRODUCTO) { _error = "Un combo no puede ser componente de sí mismo."; return; }
+        if (_componentes.Any(x => x.COD_PRODUCTO_COMBO == _nuevoComponente)) { _error = "Ese componente ya está en el combo."; return; }
+        var c = new ComModel { COD_PRODUCTO = _sel.COD_PRODUCTO, COD_PRODUCTO_COMBO = _nuevoComponente };
+        // si el componente ya tiene precio en el catalogo y no se escribio otro, se usa ese
+        var precio = _nuevoPrecioComponente ?? _detalle.FirstOrDefault(x => x.COD_PRODUCTO == _nuevoComponente)?.PRE_UNITARIO;
+        if (await Enviar(() => Http.PostAsJsonAsync(ApiRoutes.Comercial.CatalogosPreciosDetalleCombo, CuerpoComponente(c, _nuevaCantidad ?? 1, precio)), "Componente agregado."))
+        {
+            _nuevoComponente = null; _nuevoPrecioComponente = null; _nuevaCantidad = 1; _claveComponente++;
+            await RecargarComponentes(); await RecalcularCombo();
+        }
+    }
+
+    /// <summary>Marca o desmarca "cambiable" del componente (lo desmarcado se guarda como FALSE).</summary>
+    private async Task CambiarFlag(ComModel c, bool valor)
+    {
+        if (valor == c.FLG_CAMBIO) return;
+        var anterior = c.FLG_CAMBIO; c.FLG_CAMBIO = valor;
+        if (!await Enviar(() => Http.PutAsJsonAsync(ApiRoutes.Comercial.CatalogosPreciosDetalleCombo, CuerpoComponente(c, c.CAN_PRODUCTO_COMBO, c.PRE_UNITARIO)), "")) { c.FLG_CAMBIO = anterior; await RecargarComponentes(); }
+    }
+
+    private async Task GuardarComponente(ComModel c, decimal? cantidad, decimal? precio)
+    {
+        if (cantidad == (c.CAN_PRODUCTO_COMBO ?? 1) && precio == c.PRE_UNITARIO) return;
+        if (await Enviar(() => Http.PutAsJsonAsync(ApiRoutes.Comercial.CatalogosPreciosDetalleCombo, CuerpoComponente(c, cantidad, precio)), ""))
+        {
+            c.CAN_PRODUCTO_COMBO = cantidad; c.PRE_UNITARIO = precio;
+            await RecalcularCombo();
+        }
+        else await RecargarComponentes();
+    }
+
+    private async Task QuitarComponente(ComModel c)
+    {
+        if (await Enviar(() => Http.DeleteAsync($"{ApiRoutes.Comercial.CatalogosPreciosDetalleCombo}/{NumCatalogo}/{Uri.EscapeDataString(c.COD_PRODUCTO)}/{Uri.EscapeDataString(c.COD_PRODUCTO_COMBO)}"), "Componente quitado."))
+        { await RecargarComponentes(); await RecalcularCombo(); }
+    }
+}

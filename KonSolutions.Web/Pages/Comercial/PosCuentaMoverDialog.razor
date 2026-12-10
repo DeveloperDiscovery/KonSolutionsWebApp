@@ -1,0 +1,101 @@
+@using System.Globalization
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Comercial
+@inject HttpClient Http
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+@* Dividir o unir cuentas. DIVIDIR: se eligen lineas (o parte de su cantidad) y la mesa a la que pasan (libre: abre su cuenta; con cuenta: se une a ella).
+   UNIR: la cuenta entera pasa a otra mesa que ya tiene cuenta; esta mesa queda libre. *@
+<MudDialog>
+    <TitleContent><MudText Typo="Typo.h6" data-titulo="mover-cuenta">@(Unir ? "Unir cuentas" : "Dividir cuenta") · @Origen?.DES_UNIDAD_COMERCIAL</MudText></TitleContent>
+    <DialogContent>
+        @if (!Unir)
+        {
+            <MudText Typo="Typo.caption" Class="mono" Style="opacity:.6;">LÍNEAS QUE PASAN</MudText>
+            <div class="mb-3" data-lineas-mover="1">
+                @foreach (var l in _lineas)
+                {
+                    var ln = l;
+                    <div class="d-flex align-center gap-2 py-1" style="border-bottom:1px dotted var(--line);" data-linea-mover="@ln.NUM_SECUENCIA">
+                        <MudCheckBox T="bool" Value="@_marcadas.ContainsKey(ln.NUM_SECUENCIA)" ValueChanged="@(v => Marca(ln, v))" Dense="true" data-campo="marca" />
+                        <span style="flex:1;">@ln.DES_PRODUCTO <span class="mono" style="opacity:.6;">(@ln.DES_ESTADO)</span></span>
+                        @if (_marcadas.TryGetValue(ln.NUM_SECUENCIA, out var cant))
+                        {
+                            <MudNumericField T="decimal" Value="cant" ValueChanged="@(v => Cantidad(ln, v))" Label="Cantidad" Min="0" Max="@ln.CAN_PRODUCTO" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" Style="max-width:110px;" data-campo="cantidad-mover" />
+                        }
+                        <span class="mono" style="min-width:80px;text-align:right;">@ln.CAN_PRODUCTO.ToString("0.##", CultureInfo.InvariantCulture) × @N2(ln.PRE_UNITARIO)</span>
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
+            <MudText Style="opacity:.8;" Class="mb-2" data-aviso="unir">Toda la cuenta de @Origen?.DES_UNIDAD_COMERCIAL (@N2(Cuenta?.Cabecera.VAL_TOTAL ?? 0)) pasa a la mesa que elijas; esta mesa queda libre.</MudText>
+        }
+        <MudText Typo="Typo.caption" Class="mono" Style="opacity:.6;">@(Unir ? "UNIR CON" : "PASAN A LA MESA")</MudText>
+        <div class="d-flex flex-wrap gap-2 mt-1" data-mesas-destino="1">
+            @foreach (var m in _destinos)
+            {
+                var mesa = m;
+                <MudButton Variant="@(_destino == mesa.NUM_UNIDAD_COMERCIAL ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" OnClick="@(() => _destino = mesa.NUM_UNIDAD_COMERCIAL)" data-destino="@mesa.NUM_UNIDAD_COMERCIAL" Style="text-transform:none;">
+                    @mesa.DES_UNIDAD_COMERCIAL <span class="mono ml-1" style="opacity:.75;">@(PosReglas.Libre(mesa) ? "libre" : N2(mesa.VAL_TOTAL))</span>
+                </MudButton>
+            }
+            @if (_destinos.Count == 0) { <MudText Style="opacity:.6;" data-aviso="sin-destinos">@(Unir ? "No hay otra mesa con cuenta abierta para unir." : "No hay otras mesas.")</MudText> }
+        </div>
+        @if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2" data-error="mover">@_error</MudAlert> }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Cancel())" data-accion="cancelar">Cancelar</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_trabajando || !PuedeMover)" OnClick="Mover" data-accion="confirmar-mover">@(Unir ? "Unir" : "Dividir")</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public PosMesa? Origen { get; set; }
+    [Parameter] public PosCuenta? Cuenta { get; set; }
+    [Parameter] public List<PosMesa> Mesas { get; set; } = new();
+    [Parameter] public bool Unir { get; set; }
+    private List<PosCuentaLinea> _lineas = new();
+    private List<PosMesa> _destinos = new();
+    private readonly Dictionary<short, decimal> _marcadas = new();
+    private short? _destino;
+    private bool _trabajando;
+    private string? _error;
+    private static string N2(decimal v) => v.ToString("N2", CultureInfo.InvariantCulture);
+
+    protected override void OnInitialized()
+    {
+        _lineas = PosReglas.LineasMovibles(Cuenta);
+        _destinos = PosReglas.DestinosMover(Mesas, Origen?.NUM_UNIDAD_COMERCIAL ?? 0, Unir);
+    }
+
+    private bool PuedeMover => _destino is not null && (Unir || _marcadas.Count > 0 && _marcadas.Values.All(v => v > 0));
+
+    private void Marca(PosCuentaLinea l, bool v) { if (v) _marcadas[l.NUM_SECUENCIA] = l.CAN_PRODUCTO; else _marcadas.Remove(l.NUM_SECUENCIA); }
+    private void Cantidad(PosCuentaLinea l, decimal v) => _marcadas[l.NUM_SECUENCIA] = Math.Max(0, Math.Min(Math.Round(v, 4), l.CAN_PRODUCTO));
+
+    private async Task Mover()
+    {
+        if (Origen is null || _destino is null || !PuedeMover) return;
+        _trabajando = true; _error = null;
+        try
+        {
+            var dto = PosReglas.ArmaMover(Origen.NUM_UNIDAD_COMERCIAL, _destino.Value, Unir ? null : _lineas, _marcadas);
+            var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Comercial.Pos}/cuenta/mover", dto);
+            if (!resp.IsSuccessStatusCode)
+            {
+                ApiResponse<PosCuentaMoverResultado>? body = null; try { body = await resp.Content.ReadFromJsonAsync<ApiResponse<PosCuentaMoverResultado>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+                if (!string.IsNullOrEmpty(body?.Message)) { _error = body.Message; return; }
+                await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosCuentaMoverDialog), nameof(Mover), "No se pudo mover la cuenta"); return;
+            }
+            Snackbar.Add(Unir ? "Cuentas unidas." : "Cuenta dividida.", Severity.Success);
+            MudDialog.Close(DialogResult.Ok(Unir ? "unida" : "dividida"));
+        }
+        finally { _trabajando = false; }
+    }
+}

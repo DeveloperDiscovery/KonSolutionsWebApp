@@ -167,6 +167,8 @@ window.gridAutoAlto = {
         // llevan entero: son dos criterios distintos y no se pisan.
         this.repartirCompartidos(tope, escala);
 
+        this.ajustarPlanos(tope, escala);
+
         this.seleccionar().forEach(function (grilla) {
             // Contenedor oculto (pestaña en segundo plano, menú circular girando): todavía no
             // hay layout real y getBoundingClientRect daría ceros. Se salta; al mostrarse, el
@@ -194,6 +196,34 @@ window.gridAutoAlto = {
             // Solo se escribe si cambió: asignar el mismo valor volvería a disparar el
             // ResizeObserver y entraríamos en un ciclo de recálculos.
             if (grilla.style.height !== nuevo) grilla.style.height = nuevo;
+
+            // TOPE DURO: el pie de la grilla nunca pasa del borde superior de la barra de
+            // estado. Si algo dentro suma alto (bordes, pie de paginacion, zoom) y el pie
+            // queda por debajo, se recorta lo que sobra.
+            var exceso = grilla.getBoundingClientRect().bottom - tope;
+            if (exceso > 0.5) {
+                var recortado = Math.max(self.ALTO_MIN, alto - exceso / escala);
+                grilla.style.height = recortado.toFixed(1) + 'px';
+            }
+        });
+    },
+
+    // POS: el plano (imagen con las mesas encima) se ajusta al espacio REAL: pegado a la izquierda, lo mas grande posible
+    // y sin pasar del borde derecho de su columna ni del borde superior de la barra de estado (no se corta ni a la derecha ni abajo).
+    // Mide la posicion real del plano, asi no depende de cuantas filas de cabecera tenga la pantalla.
+    ajustarPlanos: function (tope, escala) {
+        var self = this;
+        document.querySelectorAll('[data-plano-ajustar]').forEach(function (el) {
+            if (el.offsetParent === null) return;
+            var r = parseFloat(el.getAttribute('data-ratio'));
+            var padre = el.parentElement;
+            if (!r || !padre) return;
+            var arriba = el.getBoundingClientRect().top + self.scrollDeAncestro(el);
+            var altoDisp = (tope - arriba - self.MARGEN) / escala;
+            var anchoDisp = padre.getBoundingClientRect().width / escala;
+            var ancho = Math.floor(Math.max(120, Math.min(anchoDisp, altoDisp * r)));
+            var nuevo = ancho + 'px';
+            if (el.style.width !== nuevo) el.style.width = nuevo;
         });
     },
 

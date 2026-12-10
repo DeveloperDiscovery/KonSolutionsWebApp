@@ -1,0 +1,292 @@
+@using System.Globalization
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Shared.Common
+@inject HttpClient Http
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+@* Sub pestana Pago de la mesa activa. El monto a pagar NO se escribe: el efectivo se arma con "monto exacto" y los billetes que entrega el cliente, y cada medio toma lo que falta.
+   Comprobante y cliente vienen de la sub pestana Cliente. *@
+<div data-panel="pago">
+<style>.pos-moneda{width:52px;height:52px;border-radius:50%;border:3px double rgba(255,255,255,.65);color:#1b1b1b;font-weight:700;font-size:.8rem;cursor:pointer;box-shadow:inset 0 0 6px rgba(0,0,0,.25);}.pos-cuenta-den{position:absolute;top:-6px;right:-6px;background:#16405f;color:#fff;border-radius:10px;font-size:.65rem;padding:0 5px;font-weight:700;}.pos-entrega{border:1px solid var(--line);border-radius:12px;background:transparent;color:inherit;font:inherit;font-size:.8rem;padding:1px 8px;cursor:pointer;}.pos-pago-fila{display:flex;align-items:center;justify-content:space-between;gap:12px;}.pos-medio{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:84px;min-height:78px;padding:6px;border:1px solid var(--line);border-radius:8px;background:transparent;cursor:pointer;color:inherit;font:inherit;}.pos-medio:hover{border-color:var(--mud-palette-primary);}.pos-medio-ico{width:40px;height:40px;object-fit:contain;display:flex;align-items:center;justify-content:center;}.pos-medio span{font-size:.68rem;line-height:1.1;text-align:center;}.pos-billete{min-width:74px;height:40px;border-radius:6px;border:1px solid rgba(0,0,0,.25);color:#fff;font-weight:700;cursor:pointer;}</style>
+        @if (Estado.Cobrado is not null)
+        {
+            <div data-vista="cobrado">
+                <MudText Typo="Typo.h6" Color="Color.Success" Class="mb-2"><MudIcon Icon="@Icons.Material.Filled.CheckCircle" Class="mr-1" />Cuenta cobrada</MudText>
+                @foreach (var p in Estado.Cobrado.Pagos)
+                {
+                    <div class="d-flex justify-space-between" data-pago-cobrado="@p.COD_FORMA_PAGO">
+                        <span>@p.DES_FORMA_PAGO@(string.IsNullOrEmpty(p.DES_REFERENCIA) ? "" : " · " + p.DES_REFERENCIA)</span>
+                        <span class="mono">@N2(p.VAL_IMPORTE)</span>
+                    </div>
+                }
+                @if (!string.IsNullOrEmpty(Estado.Cobrado.DES_COMPROBANTE))
+                {
+                    <div class="mono" style="opacity:.8;" data-comprobante-cobrado="@Estado.Cobrado.COD_TIPO_COMPROBANTE_PAGO">@Estado.Cobrado.DES_COMPROBANTE@(string.IsNullOrEmpty(Estado.Cobrado.NUM_COMPROBANTE_PAGO) ? "" : " " + Estado.Cobrado.NUM_COMPROBANTE_PAGO)@(string.IsNullOrEmpty(Estado.Cobrado.DES_CLIENTE) ? " · sin datos del cliente" : " · " + Estado.Cobrado.DES_CLIENTE + " (" + Estado.Cobrado.NUM_DOCUMENTO_CLIENTE + ")")</div>
+                }
+                <MudDivider Class="my-2" />
+                @if (Estado.Cobrado.VAL_PROPINA > 0)
+                {
+                    <div class="d-flex justify-space-between" data-consumo-cobrado="1"><span>Consumo</span><span class="mono">@N2(Estado.Cobrado.VAL_CONSUMO)</span></div>
+                    <div class="d-flex justify-space-between" data-propina-cobrada="1"><span>Propina de mozo</span><span class="mono">@N2(Estado.Cobrado.VAL_PROPINA)</span></div>
+                }
+                <div class="d-flex justify-space-between"><b>Total</b><b class="mono" data-total-cobrado="1">@N2(Estado.Cobrado.VAL_TOTAL)</b></div>
+                @if (Estado.Cobrado.VAL_VUELTO > 0)
+                {
+                    <div class="d-flex justify-space-between mt-1" style="font-size:1.4rem;"><b>Vuelto</b><b class="mono" data-vuelto-cobrado="1">@N2(Estado.Cobrado.VAL_VUELTO)</b></div>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="d-flex flex-wrap align-center gap-2 mb-2" data-resumen-cliente="1">
+                <MudChip T="string" Size="Size.Small" data-chip="comprobante">@PosReglas.TextoTipoComprobante(Estado.Comprobante)</MudChip>
+                @if (Estado.Cliente is { } cl) { <MudChip T="string" Size="Size.Small" data-chip="cliente">@cl.DES_NOMBRE_COMPLETO</MudChip> }
+                else if (Estado.Comprobante == PosReglas.Boleta) { <MudChip T="string" Size="Size.Small" data-chip="cliente">Cliente varios</MudChip> }
+                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => OnIrACliente.InvokeAsync())" data-accion="ir-cliente">Cambiar</MudButton>
+            </div>
+            @if (PosReglas.MotivoComprobante(Estado.Comprobante, TotalPagar, Estado.Cliente) is { } mc) { <MudText Typo="Typo.caption" Color="Color.Error" Class="mb-2" data-motivo-comprobante="1">@mc</MudText> }
+            var r = PosReglas.ResumenCobro(TotalPagar, Estado.Lineas); var saldo = PosReglas.Saldo(TotalPagar, Estado.Lineas);
+            @if (!SinPropina && !string.IsNullOrEmpty(_propina?.COD_PRODUCTO))
+            {
+                <div class="mb-3 pa-2" style="border:1px solid var(--line);border-radius:6px;" data-propina="1">
+                    <div class="pos-pago-fila"><span style="opacity:.8;">Consumo</span><span class="mono" data-consumo="1">@N2(Total)</span></div>
+                    <MudText Typo="Typo.caption" Class="mono" Style="opacity:.6;display:block;">PROPINA DE MOZO (@_propina!.DES_PRODUCTO)</MudText>
+                    <div class="d-flex flex-wrap align-center gap-2 mb-1">
+                        <button type="button" class="pos-medio" style="@(Estado.Propina == 0 ? "outline:2px solid var(--mud-palette-primary);" : "")" @onclick="@(() => PonePropina(0))" data-accion="propina-ninguna"><span>Sin propina</span></button>
+                        @foreach (var pc in PosReglas.PropinasPct)
+                        {
+                            var pct = pc; var monto = PosReglas.PropinaDe(Total, pct);
+                            <button type="button" class="pos-medio" style="@(Estado.Propina == monto && monto > 0 ? "outline:2px solid var(--mud-palette-primary);" : "")" @onclick="@(() => PonePropina(monto))" data-accion="propina-pct" data-pct="@N2(pct)"><b>@(pct.ToString("0"))%</b><span class="mono">@N2(monto)</span></button>
+                        }
+                        <MudNumericField T="decimal" Value="Estado.Propina" ValueChanged="PonePropina" Min="0" Label="Otro monto" Variant="Variant.Outlined" Margin="Margin.Dense" Style="width:130px;" data-campo="propina-monto" />
+                    </div>
+                    @if (Estado.Propina > 0) { <div class="pos-pago-fila"><span style="opacity:.8;">Propina</span><span class="mono" data-propina-monto="1">@N2(Estado.Propina)</span></div> }
+                </div>
+            }
+            <PosPorConsumoCasilla Estado="Estado" />
+            <div class="pos-pago-fila" style="font-size:1.35rem;" data-resumen-pago="1"><b>Total a Pagar</b><b class="mono" data-total="1">@N2(TotalPagar)</b></div>
+            <div class="pos-pago-fila mt-1"><span style="opacity:.7;">Pagado</span><span class="mono pa-1" style="min-width:120px;text-align:right;border:1px solid var(--line);border-radius:4px;" data-pagado="1">@N2(r.Pagado)</span></div>
+            <div class="pos-pago-fila mt-1" style="font-size:1.15rem;"><span>Saldo a Pagar</span><span class="mono" data-saldo="1" style="@(saldo > 0 ? "color:var(--mud-palette-error);" : "")">@N2(saldo)</span></div>
+            @if (r.Falta > 0) { <span data-falta="@N2(r.Falta)" hidden></span> }
+            @if (r.Exceso > 0) { <div class="pos-pago-fila" style="color:var(--mud-palette-error);"><b>Sobra</b><b class="mono" data-exceso="1">@N2(r.Exceso)</b></div> }
+            <div class="pos-pago-fila mt-1" style="font-size:1.15rem;"><span>Vuelto</span><span class="mono" data-vuelto="1">@N2(r.Vuelto)</span></div>
+
+            <MudText Typo="Typo.caption" Class="mono mt-3" Style="opacity:.6;display:block;">EFECTIVO</MudText>
+            <div class="d-flex flex-wrap align-center gap-2 mb-2" data-efectivo="1">
+                @if (Efectivo is { } efe)
+                {
+                    <button type="button" class="pos-medio" @onclick="ClicEfectivo" data-forma="@efe.COD_FORMA_PAGO" title="Efectivo">
+                        @if (IconoSrc(efe) is { } src) { <img src="@src" alt="" class="pos-medio-ico" data-icono-forma="@efe.COD_FORMA_PAGO" /> } else { <MudIcon Icon="@IconoDe(efe)" Class="pos-medio-ico" data-icono-forma="@efe.COD_FORMA_PAGO" /> }
+                        <span>@efe.DES_FORMA_PAGO</span>
+                    </button>
+                    <button type="button" class="pos-medio" @onclick="ClicEfectivo" data-accion="monto-exacto" title="Monto exacto"><MudIcon Icon="@Icons.Material.Filled.Paid" Class="pos-medio-ico" /><span>Monto exacto</span></button>
+                }
+                @if (Efectivo is null) { <MudText Style="opacity:.6;" data-aviso="sin-efectivo">No hay una forma de pago en efectivo para el POS.</MudText> }
+            </div>
+            @if (Efectivo is not null)
+            {
+                @* fila de arriba: los billetes y monedas disponibles (un clic agrega uno) *@
+                <div class="d-flex flex-wrap align-center gap-2 mb-2" data-disponibles="1">
+                    <span class="mono" style="opacity:.6;font-size:.72rem;min-width:84px;">DISPONIBLES</span>
+                    @foreach (var bi in _billetes)
+                    {
+                        var den = bi;
+                        <button type="button" class="pos-billete" style="@(Fondo(den, PosReglas.ColorBillete(den)))" @onclick="@(() => ClicBillete(den))" data-accion="billete" data-denominacion="@N2(den)">@N2(den)</button>
+                    }
+                    @foreach (var mo in _monedas)
+                    {
+                        var mon = mo;
+                        <button type="button" class="pos-moneda" style="@(Fondo(mon, PosReglas.ColorMoneda(mon)))" @onclick="@(() => ClicBillete(mon))" data-accion="moneda" data-denominacion="@N2(mon)" title="@("Moneda de " + N2(mon))">@N2(mon)</button>
+                    }
+                </div>
+                @* fila de abajo: los seleccionados (un clic sobre uno lo quita) *@
+                @if (Entregados.Count > 0)
+                {
+                    <div class="d-flex flex-wrap align-center gap-2 mb-2" data-seleccionados="1">
+                        <span class="mono" style="opacity:.6;font-size:.72rem;min-width:84px;">SELECCIONADOS</span>
+                        @foreach (var en in Entregados.Select((v, i) => (v, i)))
+                        {
+                            var den = en.v;
+                            @if (_monedas.Contains(den) && !_billetes.Contains(den))
+                            {
+                                <button type="button" class="pos-moneda" style="@(Fondo(den, PosReglas.ColorMoneda(den)))" @onclick="@(() => QuitarBillete(den))" title="Quitar" data-accion="quitar-billete" data-denominacion="@N2(den)">@N2(den)</button>
+                            }
+                            else
+                            {
+                                <button type="button" class="pos-billete" style="@(Fondo(den, PosReglas.ColorBillete(den)))" @onclick="@(() => QuitarBillete(den))" title="Quitar" data-accion="quitar-billete" data-denominacion="@N2(den)">@N2(den)</button>
+                            }
+                        }
+                        <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="LimpiarBilletes" data-accion="limpiar-billetes">Limpiar</MudButton>
+                        <span class="mono" data-suma-seleccionados="1">= @N2(Entregados.Sum())</span>
+                    </div>
+                }
+            }
+
+            <MudText Typo="Typo.caption" Class="mono" Style="opacity:.6;display:block;">MEDIOS DE PAGO</MudText>
+            <div class="d-flex flex-wrap gap-2 mb-2" data-formas="1">
+                @foreach (var f in Medios)
+                {
+                    var forma = f;
+                    <button type="button" class="pos-medio" @onclick="@(() => ClicMedio(forma))" data-forma="@forma.COD_FORMA_PAGO" title="@forma.DES_FORMA_PAGO">
+                        @if (IconoSrc(forma) is { } src) { <img src="@src" alt="" class="pos-medio-ico" data-icono-forma="@forma.COD_FORMA_PAGO" /> } else { <MudIcon Icon="@IconoDe(forma)" Class="pos-medio-ico" data-icono-forma="@forma.COD_FORMA_PAGO" /> }
+                        <span>@forma.DES_FORMA_PAGO</span>
+                    </button>
+                }
+                @if (_formas.Count == 0) { <MudText Style="opacity:.6;" data-aviso="sin-formas">No hay medios de pago para cobrar.</MudText> }
+            </div>
+            @if (_aviso is not null) { <MudText Typo="Typo.caption" Color="Color.Warning" data-aviso="pago">@_aviso</MudText> }
+
+            @foreach (var l in Estado.Lineas)
+            {
+                var linea = l;
+                <div class="mb-2 pa-2" style="border:1px solid var(--line);border-radius:6px;" data-pago="@linea.COD_FORMA_PAGO">
+                    <div class="d-flex align-center gap-2">
+                        <b style="flex:1;">@linea.DES_FORMA_PAGO</b>
+                        <span class="mono" data-importe="1">@N2(linea.Importe)</span>
+                        <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" OnClick="@(() => Quitar(linea))" data-accion="quitar-pago" />
+                    </div>
+                    @if (linea.Efectivo)
+                    {
+                        <div class="mono mt-1" style="opacity:.85;" data-recibido="1">Recibido @N2(linea.RecibidoReal)@if (linea.Vuelto > 0) { <span data-vuelto-linea="1"> · Vuelto @N2(linea.Vuelto)</span> }</div>
+                    }
+                    else
+                    {
+                        <MudTextField T="string" @bind-Value="linea.Referencia" Immediate="true" Label="Referencia (operación, voucher)" Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="200" Class="mt-1" data-campo="referencia" />
+                        @if (linea.Billetera)
+                        {
+                            var qr = PosQr.Dinamico(linea.QrPlantilla, linea.Importe);
+                            @if (qr is null)
+                            {
+                                <MudText Typo="Typo.caption" Style="opacity:.7;" data-aviso="sin-qr">@(string.IsNullOrWhiteSpace(linea.QrPlantilla) ? "Esta billetera no tiene QR configurado (Formas de pago > QR del comercio): registra la referencia de la operación." : "Indica un importe para generar el QR.")</MudText>
+                            }
+                            else
+                            {
+                                <div class="d-flex align-center gap-3 mt-2" data-qr="@linea.COD_FORMA_PAGO" data-qr-payload="@qr">
+                                    <div style="width:160px;height:160px;background:#fff;padding:6px;border-radius:6px;flex:none;" data-qr-imagen="1">@((MarkupString)SvgQr(qr))</div>
+                                    <div><b>@linea.DES_FORMA_PAGO</b><div class="mono" style="font-size:1.2rem;" data-qr-monto="1">@N2(linea.Importe)</div><MudText Typo="Typo.caption" Style="opacity:.7;">Pídele al cliente que escanee el QR con @linea.DES_FORMA_PAGO y registra la referencia de la operación.</MudText></div>
+                                </div>
+                            }
+                        }
+                    }
+                </div>
+            }
+            @if (!r.Valido && Estado.Lineas.Count > 0) { <MudText Typo="Typo.caption" Color="Color.Error" data-motivo="1">@r.Motivo</MudText> }
+        }
+
+    <div class="d-flex flex-column gap-2 mt-3" data-acciones-pago="1">
+        @if (Estado.Cobrado is not null)
+        {
+            <div class="d-flex justify-end gap-2">
+                <MudButton OnClick="Reabrir" Disabled="_trabajando" data-accion="reabrir">Reabrir la cuenta</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => OnCobrado.InvokeAsync())" data-accion="listo">Listo</MudButton>
+            </div>
+        }
+        else
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" FullWidth="true" Size="Size.Large" Disabled="@(!PosReglas.ResumenCobro(TotalPagar, Estado.Lineas).Valido || _trabajando || PosReglas.MotivoComprobante(Estado.Comprobante, TotalPagar, Estado.Cliente) is not null)" OnClick="Cobrar" data-accion="cobrar">Emitir comprobante</MudButton>
+            <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => OnCancelar.InvokeAsync())" data-accion="cancelar">Volver a los pedidos</MudButton>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public PosCobroEstado Estado { get; set; } = new();
+    [Parameter] public EventCallback OnCobrado { get; set; }
+    [Parameter] public EventCallback OnCancelar { get; set; }
+    [Parameter] public EventCallback OnReabierta { get; set; }
+    [Parameter] public EventCallback OnIrACliente { get; set; }
+    [Parameter] public short Unidad { get; set; }
+    [Parameter] public string Mesa { get; set; } = "";
+    [Parameter] public decimal Total { get; set; }
+    /// <summary>Pedido de una aplicacion de delivery (FLG_DELIVERY_APP): no lleva propina.</summary>
+    [Parameter] public bool SinPropina { get; set; }
+    private List<PosFormaPago> _formas = new();
+    private bool _trabajando;
+
+    private decimal[] _billetes = PosReglas.BilletesPorDefecto;
+    private decimal[] _monedas = PosReglas.MonedasPorDefecto;
+    private PosPropinaConfig? _propina;
+    /// <summary>Lo que se cobra: consumo + propina.</summary>
+    private decimal TotalPagar => Math.Round(Total + Estado.Propina, 2);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _formas = await Http.SafeGetAsync<List<PosFormaPago>>($"{ApiRoutes.Comercial.Pos}/formas-pago") ?? new();
+        _propina = await Http.SafeGetAsync<PosPropinaConfig>($"{ApiRoutes.Comercial.Pos}/propina");      // producto de la propina (Configuracion General > Restaurante)
+        var billetaje = await Http.SafeGetAsync<List<PosBilletaje>>($"{ApiRoutes.Comercial.Pos}/billetaje?moneda=PEN");
+        _billetes = PosReglas.BilletesDe(billetaje); _monedas = PosReglas.MonedasDe(billetaje);      // tabla COMERCIAL.BILLETAJE
+        foreach (var b in billetaje ?? new()) if (b.IMG_DENOMINACION is { Length: > 0 }) _imagenes[b.VAL_DENOMINACION] = $"data:image/png;base64,{Convert.ToBase64String(b.IMG_DENOMINACION)}";
+    }
+
+    private readonly Dictionary<decimal, string> _imagenes = new();
+    /// <summary>El fondo del billete o la moneda: su imagen (si la tiene, en Pos > Billetaje) o su color.</summary>
+    private string Fondo(decimal den, string color) => _imagenes.TryGetValue(den, out var src) ? $"background:url('{src}') center/cover no-repeat;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000;" : $"background:{color};";
+
+    private PosFormaPago? Efectivo => _formas.FirstOrDefault(f => f.FLG_EFECTIVO);
+    private IEnumerable<PosFormaPago> Medios => _formas.Where(f => !f.FLG_EFECTIVO);
+    private PosCobroLinea? LineaEfectivo => Estado.Lineas.FirstOrDefault(l => l.Efectivo);
+    private string? _aviso;
+
+    /// <summary>Elige la propina; como cambia lo que se cobra, los medios ya armados se vuelven a elegir.</summary>
+    private void PonePropina(decimal monto)
+    {
+        monto = Math.Max(0, Math.Round(monto, 2));
+        if (monto == Estado.Propina) return;
+        Estado.Propina = monto;
+        if (Estado.Lineas.Count > 0) { Estado.Lineas.Clear(); _aviso = "La propina cambió el total: elige de nuevo los medios de pago."; } else _aviso = null;
+    }
+
+    private void ClicEfectivo() { _aviso = null; if (Efectivo is { } e) PosReglas.AplicarExacto(TotalPagar, Estado.Lineas, e); }
+    private void ClicBillete(decimal v) { _aviso = null; if (Efectivo is { } e) PosReglas.AplicarBillete(TotalPagar, Estado.Lineas, e, v); }
+    private void QuitarBillete(decimal v) => PosReglas.QuitarBillete(TotalPagar, Estado.Lineas, v);
+    private void LimpiarBilletes() => PosReglas.LimpiarBilletes(TotalPagar, Estado.Lineas);
+    private List<decimal> Entregados => Estado.Lineas.FirstOrDefault(x => x.Efectivo)?.Entregado.OrderByDescending(x => x).ToList() ?? new();
+    private void ClicMedio(PosFormaPago f) { _aviso = PosReglas.AgregarMedio(TotalPagar, Estado.Lineas, f) ? null : "La cuenta ya está cubierta: quita un medio para cambiar el pago."; }
+    private void Quitar(PosCobroLinea l) { _aviso = null; PosReglas.QuitarLinea(TotalPagar, Estado.Lineas, l); }
+
+    private readonly Dictionary<string, string> _qrSvg = new();
+    private string SvgQr(string payload) => _qrSvg.TryGetValue(payload, out var v) ? v : _qrSvg[payload] = PosQr.Svg(payload);
+    private static string? IconoSrc(PosFormaPago f) => f.IMG_ICONO is { Length: > 0 } b ? $"data:{PosReglas.MimeImagen(b)};base64,{Convert.ToBase64String(b)}" : null;
+
+    private static string N2(decimal v) => v.ToString("N2", CultureInfo.InvariantCulture);
+    private static string IconoDe(PosFormaPago f)
+        => f.FLG_EFECTIVO ? Icons.Material.Filled.Payments : f.FLG_TARJETA ? Icons.Material.Filled.CreditCard : f.FLG_BILLETERA_ELECTRONICA ? Icons.Material.Filled.PhoneIphone
+         : f.FLG_TRANSFERENCIA || f.FLG_DEPOSITO ? Icons.Material.Filled.AccountBalance : Icons.Material.Filled.Wallet;
+
+
+    private async Task Cobrar()
+    {
+        if (!PosReglas.ResumenCobro(TotalPagar, Estado.Lineas).Valido || PosReglas.MotivoComprobante(Estado.Comprobante, TotalPagar, Estado.Cliente) is not null) return;
+        _trabajando = true;
+        try
+        {
+            if (Estado.Cliente is { } cli && Estado.ContactosSucios)                                   // los contactos que quedaron sin guardar se guardan antes de emitir
+            {
+                var rc = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/clientes/{cli.COD_ENTIDAD.ToString(CultureInfo.InvariantCulture)}/contactos", PosReglas.ArmaContactos(Estado.Contactos));
+                if (!rc.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(rc, ErrorLog, DialogService, nameof(PosCobroPanel), nameof(Cobrar), "No se pudieron guardar los contactos del cliente"); return; }
+                Estado.ContactosSucios = false;
+            }
+            var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Comercial.Pos}/cobro", PosReglas.ArmaCobro(Unidad, Estado.Lineas, Estado.Comprobante, Estado.Cliente, SinPropina ? 0 : Estado.Propina, Estado.PorConsumo));
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosCobroPanel), nameof(Cobrar), "No se pudo cobrar la cuenta"); return; }
+            Estado.Cobrado = (await resp.Content.ReadFromJsonAsync<ApiResponse<PosCobroResultado>>())?.Data;
+        }
+        finally { _trabajando = false; }
+    }
+
+    private async Task Reabrir()
+    {
+        if (Estado.Cobrado is null) return;
+        _trabajando = true;
+        try
+        {
+            var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/cobro/reabrir", new PosCobroReabrirDto { COD_CLASE_OPERACION = Estado.Cobrado.COD_CLASE_OPERACION ?? "PEDBN", COD_TIPO_OPERACION = Estado.Cobrado.COD_TIPO_OPERACION ?? "RESTA", NUM_PEDIDO_COMERCIAL = Estado.Cobrado.NUM_PEDIDO_COMERCIAL });
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosCobroPanel), nameof(Reabrir), "No se pudo reabrir la cuenta"); return; }
+            Snackbar.Add("Cuenta reabierta.", Severity.Info);
+            await OnReabierta.InvokeAsync();
+        }
+        finally { _trabajando = false; }
+    }
+}

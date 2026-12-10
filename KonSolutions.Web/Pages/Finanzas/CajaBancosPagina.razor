@@ -1,0 +1,236 @@
+@using System.Globalization
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Models.Finanzas
+@inject ISnackbar Snackbar
+@inject HttpClient Http
+@inject ConfigService ConfigSvc
+@inject IDialogService DialogService
+@inject AccessLogService AccessLog
+@inject ControlCambiosClientService Cambios
+@inject ShortcutService ShortcutSvc
+@implements IDisposable
+@inject ErrorLogService ErrorLog
+
+<PageTitle>@CajaBancosReglas.Titulo(Clase) · @ConfigSvc.Current.NombreApp</PageTitle>
+
+@* REGISTRO DE MOVIMIENTOS DE CAJA (clase CAJAS) y REGISTRO DE TRANSACCIONES BANCARIAS (clase BANCO): la misma pantalla con la clase de la opción de menú (parámetro COD_CLASE_OPERACION). *@
+<div class="d-flex align-center gap-3 mb-4 grid-header-compacto">
+    <div class="grid-header-titulo">
+        <TituloPagina Fallback="@CajaBancosReglas.Titulo(Clase)" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        <MudText Class="mono" Style="opacity:.5;font-size:.82rem;color:var(--subtitulo-color,#6b6358);">Schema FINANZAS · @_items.Count operaciones</MudText>
+    </div>
+    <BarraBusqueda @bind-Value="_search" OnSearch="Load" Placeholder="Buscar por número, tipo, entidad o voucher..." DebounceInterval="400" MaxWidth="560px" Class="grid-header-search" />
+    <AriaCombo TItem="ComboboxItem" Items="_estados" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_estado" ValueChanged="CambiarEstado" Label="Estado" Class="mb-0" Style="min-width:200px;max-width:260px;margin-top:0;" />
+    <GridClearFiltersButton OnClear="LimpiarFiltros" HasFilters="@_hayFiltros" />
+    <div class="grid-header-divider"></div>
+    <div class="d-flex gap-2">
+        <GridRefreshButton OnRefresh="Load" />
+        <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Header" OnAccion="OnAccionHeader" />
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_claseMenu) && !string.Equals(_claseMenu, Clase, StringComparison.OrdinalIgnoreCase))
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" data-aviso="clase-distinta">Esta opción de menú tiene la clase de operación <b>@_claseMenu</b>, pero esta pantalla es de <b>@Clase</b>: el parámetro debe ser <code>COD_CLASE_OPERACION = '@Clase'</code>.</MudAlert>
+}
+@if (_combosCargados && _combos.TIPOS_OPERACION.Count == 0)
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" data-aviso="sin-tipos">La clase @Clase no tiene tipos de operación que muevan @(Clase == CajaBancosReglas.Caja ? "una caja" : "un banco"): márcalos en Estándar → Tipos de operación (Caja / Banco).</MudAlert>
+}
+@if (!string.IsNullOrEmpty(_sinAcceso))
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" data-aviso="sin-acceso">@_sinAcceso</MudAlert>
+}
+@if (Clase == CajaBancosReglas.Caja && _combos.CAJAS.Count > 0)
+{
+    <div class="d-flex flex-wrap gap-2 mb-3" data-seccion="cajas">
+        @foreach (var c in _combos.CAJAS)
+        {
+            <MudChip T="string" Size="Size.Small" Color="@(c.FLG_APERTURADA ? Color.Success : Color.Default)" data-caja="@c.COD_CAJA">@(c.DES_CAJA ?? c.COD_CAJA) · @(c.FLG_APERTURADA ? $"aperturada {c.FEC_APERTURA:dd/MM/yyyy}" : "sin aperturar")</MudChip>
+        }
+    </div>
+}
+
+<MudTabs @bind-ActivePanelIndex="_pestana" Elevation="0" Rounded="false" KeepPanelsAlive="true" PanelClass="pt-2" data-tabs="caja-bancos">
+    <MudTabPanel Text="@(Clase == CajaBancosReglas.Caja ? "Transacciones de caja" : "Transacciones bancarias")" data-tab="transacciones">
+<MudPaper Elevation="0" Style="border:1px solid var(--line);">
+    <GridTabla T="CajaBancoOperacion" Items="_items" Columnas="_columnas" Clave="@($"caja-bancos-{Clase.ToLowerInvariant()}")" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica" TextoVacio="Sin operaciones."
+               OnCambioFiltros="@(h => { _hayFiltros = h; StateHasChanged(); })">
+        <Acciones Context="item">
+            <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Grilla"
+                             OnAccion="@(b => OnAccionGrilla(item, b))" Fila="@item" Filtro="@(b => CajaBancosReglas.BotonAplica(Metodo(b), b.FLG_ACCION_PUT == true, item.COD_ESTADO_ALIAS, item.FLG_PAGO_ENTIDAD == true, item.NUM_OPERACION_RELACIONADA is not null))" />
+        </Acciones>
+    </GridTabla>
+</MudPaper>
+    </MudTabPanel>
+    @if (_ficha is { } f)
+    {
+        <MudTabPanel Text="@TituloFicha(f)" data-tab="operacion">
+            <CajaBancosOperacionDialog @key="f.Clave" Clase="@Clase" Item="@f.Item" Modo="@f.Modo" Combos="@_combos" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" OnCerrar="CerrarFicha" />
+        </MudTabPanel>
+    }
+</MudTabs>
+
+@code {
+    [Parameter] public string Clase { get; set; } = CajaBancosReglas.Caja;
+    [Parameter] public string CodAplicacion { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+
+    private List<CajaBancoOperacion> _items = new();
+    private CajaBancoCombos _combos = new();
+    private bool _combosCargados, _hayFiltros;
+    private string _search = "", _estado = "";
+    private string? _claseMenu, _sinAcceso;
+    private int _pestana;
+    /// <summary>La ficha de una operacion se abre en su propia pestaña (no en una ventana) junto a la de transacciones.</summary>
+    private sealed record Ficha(CajaBancoOperacion? Item, CrudModo Modo) { public string Clave => $"{Modo}-{Item?.NUM_OPERACION:0}"; }
+    private Ficha? _ficha;
+    private static string TituloFicha(Ficha f) => f.Modo switch { CrudModo.Create => "Nueva operación", CrudModo.Read => $"Consulta N° {f.Item?.NUM_OPERACION:0}", _ => $"Operación N° {f.Item?.NUM_OPERACION:0}" };
+    private async Task CerrarFicha(bool guardado) { _ficha = null; _pestana = 0; if (guardado) { await CargarCombos(); await Load(); } }
+    private Func<Task>? _onCambio;
+
+    private List<ComboboxItem> _estados => _combos.ESTADOS.Select(e => new ComboboxItem { Id = e.COD_ESTADO_ALIAS, Texto = e.DES_ESTADO ?? e.COD_ESTADO_ALIAS }).Prepend(new ComboboxItem { Id = "", Texto = "Todos los estados" }).ToList();
+
+    private IReadOnlyList<GridColumna<CajaBancoOperacion>>? _columnasCache;
+    private IReadOnlyList<GridColumna<CajaBancoOperacion>> _columnas => _columnasCache ??= new List<GridColumna<CajaBancoOperacion>>
+    {
+        new() { Titulo = "N°", Texto = x => x.NUM_OPERACION.ToString("0"), Orden = x => x.NUM_OPERACION, Alineacion = GridAlineacion.Centro, Ancho = "80px" },
+        new() { Titulo = "Fecha", Texto = x => x.FEC_OPERACION?.ToString("dd/MM/yyyy"), Orden = x => x.FEC_OPERACION },
+        new() { Titulo = "Tipo de operación", Texto = x => x.DES_TIPO_OPERACION?.Trim() },
+        new() { Titulo = Clase == CajaBancosReglas.Caja ? "Caja" : "Cuenta bancaria", Texto = x => Clase == CajaBancosReglas.Caja ? (x.DES_CAJA ?? x.COD_CAJA) : $"{x.COD_BANCO} · {x.NUM_CUENTA_BANCARIA}" },
+        new() { Titulo = "Entidad", Texto = x => x.DES_ENTIDAD },
+        new() { Titulo = "Moneda", Texto = x => x.COD_MONEDA, Alineacion = GridAlineacion.Centro },
+        new() { Titulo = "Importe", Orden = x => (x.FLG_POSITIVO == true ? 1 : -1) * (x.VAL_OPERACION ?? 0), Alineacion = GridAlineacion.Derecha,
+                Texto = x => ((x.FLG_POSITIVO == true ? "+" : "-") + (x.VAL_OPERACION ?? 0).ToString("N2", CultureInfo.InvariantCulture)) },
+        new() { Titulo = "N° op. bancaria", Texto = x => x.NUM_OPERACION_BANCARIA?.ToString("0"), Orden = x => x.NUM_OPERACION_BANCARIA, Alineacion = GridAlineacion.Centro },
+        new() { Titulo = "Relacionada", Texto = x => x.NUM_OPERACION_RELACIONADA?.ToString("0"), Orden = x => x.NUM_OPERACION_RELACIONADA, Alineacion = GridAlineacion.Centro },
+        new() { Titulo = "Estado", Texto = x => x.DES_ESTADO, Celda = x => @<EstadoEtiqueta Texto="@x.DES_ESTADO" ColorFondo="@x.DES_BACKCOLOR" ColorTexto="@x.DES_FORECOLOR" data-celda="estado" /> },
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        await AccessLog.LogNavegacionAsync("FINANZAS", Clase == CajaBancosReglas.Caja ? "MovimientosCaja" : "TransaccionesBancarias");
+        await ResolverClaseDesdeOpcionAsync();
+        await CargarCombos();
+        await Load();
+        _onCambio = async () => await InvokeAsync(async () => { await CargarCombos(); await Load(); StateHasChanged(); });
+        Cambios.Suscribir(CajaBancosReglas.Tabla, _onCambio);
+        ShortcutSvc.NuevoRequested += OnAtajoNuevo;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex _reClase = new(@"COD_CLASE_OPERACION\s*=\s*'([^']+)'", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    // la clase la fija el parametro de la opcion de menu; la pantalla ya es de una clase, asi que solo se avisa si el parametro dice otra
+    private async Task ResolverClaseDesdeOpcionAsync()
+    {
+        if (string.IsNullOrWhiteSpace(CodAplicacion) || string.IsNullOrWhiteSpace(CodOpcionAplicacion)) return;
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<AplicacionesOpcionesFormDto>>($"{ApiRoutes.Seguridad.AplicacionesOpciones}/{Uri.EscapeDataString(CodAplicacion)}/{Uri.EscapeDataString(CodOpcionAplicacion)}");
+            var p = r?.Data?.DES_PARAMETRO;
+            if (string.IsNullOrWhiteSpace(p)) return;
+            var m = _reClase.Match(p);
+            _claseMenu = m.Success ? m.Groups[1].Value : p.Trim();
+        }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); /* sin parametro accesible: la pantalla sigue siendo de su clase */ }
+    }
+
+    private async Task CargarCombos()
+    {
+        try
+        {
+            var resp = await Http.GetAsync($"{ApiRoutes.Finanzas.CajaBancos}/{Clase}/loadcombos");
+            var r = await resp.Content.ReadFromJsonAsync<ApiResponse<CajaBancoCombos>>();
+            // las cajas solo se usan POR PROGRAMACION (como en el POS): sin programacion el API responde 403 con el motivo
+            _sinAcceso = resp.StatusCode == System.Net.HttpStatusCode.Forbidden ? (r?.Message ?? "No tienes una caja programada en este turno.") : null;
+            _combos = resp.IsSuccessStatusCode ? r?.Data ?? new() : new();
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(CajaBancosPagina), nameof(CargarCombos)); }
+        _combosCargados = true;
+    }
+
+    private async Task Load()
+    {
+        if (!string.IsNullOrEmpty(_sinAcceso)) { _items = new(); return; }
+        try
+        {
+            var q = $"{ApiRoutes.Finanzas.CajaBancos}/{Clase}?SEARCH={Uri.EscapeDataString(_search ?? "")}&COD_ESTADO_ALIAS={Uri.EscapeDataString(_estado ?? "")}";
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<CajaBancoOperacion>>>(q);
+            _items = r?.Data ?? new();
+        }
+        catch (Exception ex)
+        {
+            await ErrorLog.LogAsync(ex, nameof(CajaBancosPagina), nameof(Load));
+            await ErrorDialogHelper.MostrarAvisoAsync("No se pudo cargar la información. Ver detalle en el log de errores.", DialogService, nameof(CajaBancosPagina));
+        }
+    }
+
+    private async Task CambiarEstado(string? v) { _estado = v ?? ""; await Load(); }
+    private void LimpiarFiltros() { _columnasCache = null; _hayFiltros = false; StateHasChanged(); }
+
+    // ── botones (los del menu; los de flujo se reconocen por su DES_METODO) ──
+    private async void OnAtajoNuevo() => await InvokeAsync(() => Abrir(null, CrudModo.Create));
+
+    /// <summary>El flujo de un boton: su DES_METODO o, si el menu no lo trae, su nombre (Aperturar, Cerrar, Liquidar, Anular).</summary>
+    private static string Metodo(BotonTreeviewItem b)
+    {
+        var m = (b.DES_METODO ?? "").Trim();
+        if (m.Length > 0) return CajaBancosReglas.EsDeFlujo(m) ? CajaBancosReglas.Flujos.First(f => string.Equals(f, m, StringComparison.OrdinalIgnoreCase)) : m;
+        var n = (b.DES_BOTON_OPCION ?? b.DES_ALIAS ?? "").Trim();
+        return CajaBancosReglas.Flujos.FirstOrDefault(f => string.Equals(f, n, StringComparison.OrdinalIgnoreCase)) ?? "";
+    }
+
+    private async Task OnAccionHeader(BotonTreeviewItem b)
+    {
+        var metodo = Metodo(b);
+        if (metodo is CajaBancosReglas.Aperturar or CajaBancosReglas.Cerrar or CajaBancosReglas.Liquidar) { await OperarCaja(metodo); return; }
+        if (b.FLG_ACCION_POST == true) { await Abrir(null, CrudModo.Create); return; }
+        await ErrorDialogHelper.MostrarAvisoAsync($"El botón \"{b.DES_BOTON_OPCION ?? b.COD_BOTON_OPCION}\" (opción {b.COD_OPCION_APLICACION}, código {b.COD_BOTON_OPCION}) todavía no tiene una acción conectada en esta pantalla.",
+            DialogService, nameof(CajaBancosPagina), "Acción pendiente");
+    }
+
+    private async Task OnAccionGrilla(CajaBancoOperacion item, BotonTreeviewItem b)
+    {
+        // los de flujo antes que los CRUD: un boton de accion puede traer tambien GET marcado y caeria en la rama de consulta
+        if (Metodo(b) == CajaBancosReglas.Anular) { await Anular(item); return; }
+        if (b.FLG_ACCION_PUT == true) { await Abrir(item, CajaBancosReglas.BotonAplica(null, true, item.COD_ESTADO_ALIAS, item.FLG_PAGO_ENTIDAD == true, item.NUM_OPERACION_RELACIONADA is not null) ? CrudModo.Update : CrudModo.Read); return; }
+        if (b.FLG_ACCION_GET == true) { await Abrir(item, CrudModo.Read); return; }
+        await ErrorDialogHelper.MostrarAvisoAsync($"El botón \"{b.DES_BOTON_OPCION ?? b.COD_BOTON_OPCION}\" (opción {b.COD_OPCION_APLICACION}, código {b.COD_BOTON_OPCION}) todavía no tiene una acción conectada en esta pantalla.",
+            DialogService, nameof(CajaBancosPagina), "Acción pendiente");
+    }
+
+    private Task Abrir(CajaBancoOperacion? item, CrudModo modo)
+    {
+        _ficha = new Ficha(item, modo); _pestana = 1;
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private async Task Anular(CajaBancoOperacion item)
+    {
+        var motivo = CajaBancosReglas.MotivoAnular(item.COD_ESTADO_ALIAS, item.NUM_OPERACION_RELACIONADA is not null);
+        if (motivo is not null) { Snackbar.Add(motivo, Severity.Warning); return; }
+        var dlg = await DialogService.ShowAsync<CajaBancosAnularDialog>($"Anular · N° {item.NUM_OPERACION:0}", new DialogParameters { ["Clase"] = Clase, ["NumOperacion"] = item.NUM_OPERACION },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false });
+        if ((await dlg.Result) is { Canceled: false }) { await CargarCombos(); await Load(); }
+    }
+
+    /// <summary>Aperturar y cerrar la caja son los mismos del POS (programacion, saldo inicial, arqueo con conteo, diferencias); solo Liquidar conserva su ficha propia.</summary>
+    private async Task OperarCaja(string metodo)
+    {
+        if (Clase != CajaBancosReglas.Caja) return;
+        IDialogReference dlg;
+        if (metodo == CajaBancosReglas.Aperturar)
+            dlg = await DialogService.ShowAsync<CajaBancosAperturaDialog>("Aperturar caja", new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false });
+        else if (metodo == CajaBancosReglas.Cerrar)
+            dlg = await DialogService.ShowAsync<KONSolutions.Web.Pages.Comercial.PosCierreCajaDialog>("Cerrar caja", new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, BackdropClick = false });
+        else
+            dlg = await DialogService.ShowAsync<CajaBancosCajaDialog>("Liquidar caja", new DialogParameters { ["Metodo"] = metodo, ["Combos"] = _combos }, new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false });
+        if ((await dlg.Result) is { Canceled: false }) { await CargarCombos(); await Load(); }
+    }
+
+    public void Dispose()
+    {
+        Cambios.Desuscribir(CajaBancosReglas.Tabla, _onCambio ?? (() => Task.CompletedTask));
+        ShortcutSvc.NuevoRequested -= OnAtajoNuevo;
+    }
+}

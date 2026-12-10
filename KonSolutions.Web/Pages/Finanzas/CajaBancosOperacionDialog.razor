@@ -1,0 +1,319 @@
+@using System.Globalization
+@using KONSolutions.Shared.Models.Finanzas
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+@* Ficha de una operación de caja (CAJAS) o de banco (BANCO). El tipo de operación decide qué se pide: caja o cuenta, número de operación bancaria, importe, o la entidad con sus comprobantes por pagar
+   (FLG_PAGO_ENTIDAD), o el destino (FLG_TRANSFERENCIA: la contrapartida se registra sola en el otro módulo). La base y la API vuelven a exigir todo. *@
+@if (MudDialog is not null)
+{
+    <MudDialog>
+        <TitleContent>
+            <CrudDialogTitle Modo="Modo" Descripcion="@(NumTitulo == 0 ? null : $"N° {NumTitulo:0}")" />
+        </TitleContent>
+        <DialogContent>@Contenido</DialogContent>
+    </MudDialog>
+}
+else
+{
+    <div data-panel="operacion-pestana" class="pa-2">
+        <MudText Typo="Typo.h6" Class="mb-3" data-titulo="operacion-pestana">@TituloPestana</MudText>
+        @Contenido
+    </div>
+}
+
+@code {
+    /// <summary>Con dialogo (cascada de MudDialog) la ficha va en una ventana; sin el, va dentro de una pestaña de la pantalla (EnPestana) y avisa con OnCerrar (true = se guardo algo).</summary>
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+    [Parameter] public EventCallback<bool> OnCerrar { get; set; }
+    private async Task Cerrar(bool guardado)
+    {
+        if (MudDialog is not null) { if (guardado) MudDialog.Close(DialogResult.Ok(true)); else MudDialog.Cancel(); }
+        else await OnCerrar.InvokeAsync(guardado);
+    }
+    private string TituloPestana => Modo switch { CrudModo.Create => "Nueva operación", CrudModo.Read => $"Consultar · N° {NumTitulo:0}", _ => $"Modificar · N° {NumTitulo:0}" };
+    private RenderFragment Contenido => @<text>
+        @if (_cab is { } cab && _num > 0)
+        {
+            <div class="mb-3 d-flex align-center gap-2">
+                <EstadoEtiqueta Texto="@cab.DES_ESTADO" ColorFondo="@cab.DES_BACKCOLOR" ColorTexto="@cab.DES_FORECOLOR" data-campo="estado" />
+                <MudText Typo="Typo.caption" data-campo="registro">Registro N° @_num.ToString("0")</MudText>
+                @if (!string.IsNullOrWhiteSpace(cab.DES_SUCURSAL)) { <MudText Typo="Typo.caption" data-campo="sucursal">Sucursal: @cab.DES_SUCURSAL</MudText> }
+                @if (cab.NUM_OPERACION_RELACIONADA is { } rel) { <MudText Typo="Typo.caption" data-campo="relacionada">Operación relacionada: @rel.ToString("0")</MudText> }
+            </div>
+        }
+        <EditForm Model="_m" OnValidSubmit="Submit">
+            <MudGrid Spacing="2">
+                <MudItem xs="12" md="8">
+                    <AriaCombo TItem="ComboboxItem" Items="_tipos" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_m.COD_TIPO_OPERACION" ValueChanged="CambiarTipo"
+                               Label="Tipo de operación" Obligatorio="true" Disabled="@_soloLectura" Class="mb-3" />
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    <MudDatePicker Variant="Variant.Outlined" Label="Fecha" @bind-Date="_m.FEC_OPERACION" Editable="true" Required="true" Disabled="@_soloLectura" Class="mb-3" data-campo="fecha" />
+                </MudItem>
+                @if (_pide.Caja)
+                {
+                    <MudItem xs="12" md="8">
+                        <AriaCombo TItem="ComboboxItem" Items="_cajas" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_m.COD_CAJA" ValueChanged="CambiarCaja"
+                                   Label="Caja" Obligatorio="true" Disabled="@_soloLectura" Class="mb-3" />
+                    </MudItem>
+                }
+                @if (_pide.Cuenta)
+                {
+                    <MudItem xs="12" md="8">
+                        <AriaCombo TItem="ComboboxItem" Items="_cuentas" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_cuentaId" ValueChanged="CambiarCuenta"
+                                   Label="Cuenta bancaria" Obligatorio="true" Disabled="@_soloLectura" Class="mb-3" />
+                    </MudItem>
+                }
+                @if (_pide.Voucher)
+                {
+                    <MudItem xs="12" md="4">
+                        <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_m.NUM_OPERACION_BANCARIA" Min="0" Format="0" Label="N° de operación bancaria" Required="true" HideSpinButtons="true" Disabled="@_soloLectura" Class="mb-3" Culture="@CultureInfo.InvariantCulture" data-campo="voucher" />
+                    </MudItem>
+                }
+                <MudItem xs="12" md="4">
+                    <AriaCombo TItem="ComboboxItem" Items="_monedas" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_m.COD_MONEDA" ValueChanged="CambiarMoneda"
+                               Label="Moneda" Obligatorio="true" Disabled="@(_soloLectura || _pide.Cuenta)" Class="mb-3" />
+                </MudItem>
+                @if (_pide.Importe)
+                {
+                    <MudItem xs="12" md="4">
+                        <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_m.VAL_OPERACION" Min="0" Format="0.00" Label="Importe" Required="true" HideSpinButtons="true" Disabled="@_soloLectura" Class="mb-3" Culture="@CultureInfo.InvariantCulture" data-campo="importe" />
+                    </MudItem>
+                }
+                @if (_pide.DestinoCaja)
+                {
+                    <MudItem xs="12" md="8">
+                        <AriaCombo TItem="ComboboxItem" Items="_cajasDestino" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_m.COD_CAJA_DESTINO" ValueChanged="@(v => _m.COD_CAJA_DESTINO = v)"
+                                   Label="Caja destino" Obligatorio="true" Disabled="@_soloLectura" Class="mb-3" />
+                    </MudItem>
+                }
+                @if (_pide.DestinoCuenta)
+                {
+                    <MudItem xs="12" md="8">
+                        <AriaCombo TItem="ComboboxItem" Items="_cuentasDestino" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_cuentaDestinoId" ValueChanged="CambiarCuentaDestino"
+                                   Label="Cuenta destino" Obligatorio="true" Disabled="@_soloLectura" Class="mb-3" />
+                    </MudItem>
+                }
+                @if (_tipo is { FLG_TRANSFERENCIA: true })
+                {
+                    <MudItem xs="12"><MudAlert Severity="Severity.Info" Dense="true" Class="mb-3" data-aviso="contrapartida">La contrapartida se registra sola en @(_tipo.COD_CLASE_OPERACION_SINCRONIZADA == CajaBancosReglas.Caja ? "caja" : "banco") con el tipo sincronizado @_tipo.COD_TIPO_OPERACION_SINCRONIZADA.</MudAlert></MudItem>
+                }
+                @if (_pide.Entidad)
+                {
+                    <MudItem xs="12">
+                        <AriaCombo @key="_claveEntidad" TItem="ComboboxItem" Items="_entidadItems" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)"
+                                   Value="@(_m.COD_ENTIDAD is null or 0 ? null : _m.COD_ENTIDAD?.ToString("0"))" ValueChanged="ElegirEntidad"
+                                   SearchFunc="BuscarEntidad" MinCharacters="2" TextoInicial="@_textoEntidad"
+                                   Label="@(_tipo is { FLG_RENDICION_CUENTAS: true } ? "Persona que rinde (nombre o documento)" : "Entidad a la que se paga (nombre o documento)")" Obligatorio="true" Disabled="@_soloLectura" Class="mb-3" />
+                    </MudItem>
+                }
+                <MudItem xs="12">
+                    <MudTextField T="string" Variant="Variant.Outlined" @bind-Value="_m.DES_OBSERVACION" Label="Observación" MaxLength="1000" Lines="2" Disabled="@_soloLectura" Class="mb-3" data-campo="observacion" />
+                </MudItem>
+            </MudGrid>
+
+            @if (_pide.Comprobantes)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mb-1">@(_soloLectura ? (_tipo?.FLG_POSITIVO == true ? "Comprobantes cobrados (facturas y letras)" : "Comprobantes cancelados (facturas y letras)") : _tipo?.FLG_POSITIVO == true ? "Documentos por cobrar (facturas y letras)" : "Documentos por pagar (facturas y letras)")</MudText>
+                @if (_lineas.Count == 0)
+                {
+                    <MudText Class="mb-3" Style="opacity:.6;" data-campo="sin-comprobantes">@(_m.COD_ENTIDAD is null or 0 ? "Elige la entidad para ver sus comprobantes por pagar." : (_tipo?.FLG_POSITIVO == true ? "La entidad no tiene documentos por cobrar en esa moneda (facturas de venta emitidas o aceptadas, o letras por cobrar vigentes)." : "La entidad no tiene documentos por pagar en esa moneda (facturas de compras con conciliación aprobada o contabilizada, o letras por pagar aceptadas)."))</MudText>
+                }
+                else
+                {
+                    <MudSimpleTable Dense="true" Class="mb-2" Style="overflow-x:auto;" data-campo="tabla-comprobantes">
+                        <thead><tr><th></th><th>Documento</th><th style="text-align:right;">@(_tipo?.FLG_POSITIVO == true ? "Por cobrar" : "Por pagar")</th><th style="text-align:right;">@(_tipo?.FLG_POSITIVO == true ? "Importe a cobrar" : "Importe a pagar")</th><th>Forma de pago</th></tr></thead>
+                        <tbody>
+                        @foreach (var l in _lineas)
+                        {
+                            var linea = l;
+                            <tr data-linea="@(linea.EsLetra ? linea.NumLetra.ToString("0") : linea.NumRegistro.ToString("0"))" data-tipo-linea="@(linea.EsLetra ? "letra" : "comprobante")">
+                                <td><MudCheckBox T="bool" Value="linea.Elegida" ValueChanged="@(v => Elegir(linea, v))" Disabled="@_soloLectura" Dense="true" /></td>
+                                <td>@linea.Comprobante</td>
+                                <td style="text-align:right;">@linea.PorPagar.ToString("N2", CultureInfo.InvariantCulture)</td>
+                                <td style="text-align:right;min-width:130px;"><MudNumericField T="decimal" Variant="Variant.Text" @bind-Value="linea.Importe" Min="0" Max="@linea.PorPagar" Format="0.00" HideSpinButtons="true" Disabled="@(_soloLectura || !linea.Elegida)" Culture="@CultureInfo.InvariantCulture" data-campo="importe-linea" /></td>
+                                <td style="min-width:200px;"><AriaCombo TItem="ComboboxItem" Items="_formas" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@linea.CodFormaPago?.ToString()" ValueChanged="@(v => linea.CodFormaPago = short.TryParse(v, out var f) ? f : null)" Disabled="@(_soloLectura || !linea.Elegida)" Class="mb-0" /></td>
+                            </tr>
+                        }
+                        </tbody>
+                    </MudSimpleTable>
+                }
+                <MudText Typo="Typo.subtitle1" Align="Align.Right" Class="mb-3" data-campo="total">Total: @CajaBancosReglas.Total(_lineas).ToString("N2", CultureInfo.InvariantCulture) @_m.COD_MONEDA</MudText>
+            }
+            @if (_origen.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mb-1" data-campo="origen-titulo">@_origen[0].DES_ORIGEN</MudText>
+                <MudSimpleTable Dense="true" Class="mb-2" Style="overflow-x:auto;" data-campo="tabla-origen">
+                    <thead><tr><th>Persona</th><th>Cargo</th><th style="text-align:right;">Importe entregado</th></tr></thead>
+                    <tbody>
+                    @foreach (var o in _origen)
+                    {
+                        <tr data-origen="@o.NUM_ORIGEN.ToString("0")"><td>@o.DES_NOMBRE</td><td>@o.DES_CARGO</td><td style="text-align:right;">@o.VAL_IMPORTE.ToString("N2", CultureInfo.InvariantCulture)</td></tr>
+                    }
+                    </tbody>
+                </MudSimpleTable>
+                <MudText Typo="Typo.subtitle1" Align="Align.Right" Class="mb-3" data-campo="total-origen">Total: @_origen.Sum(x => x.VAL_IMPORTE).ToString("N2", CultureInfo.InvariantCulture) @_m.COD_MONEDA</MudText>
+            }
+            <CrudDialogActions Modo="Modo" Saving="_saving" OnCancel="@(() => Cerrar(false))" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        </EditForm>
+</text>;
+
+    [Parameter] public string Clase { get; set; } = CajaBancosReglas.Caja;
+    [Parameter] public CajaBancoOperacion? Item { get; set; }
+    [Parameter] public CrudModo Modo { get; set; } = CrudModo.Create;
+    [Parameter] public CajaBancoCombos Combos { get; set; } = new();
+    [Parameter] public string? CodAplicacion { get; set; }
+    [Parameter] public string? CodOpcionAplicacion { get; set; }
+
+    private readonly CajaBancoGuardarDto _m = new() { FEC_OPERACION = DateTime.Today };
+    private CajaBancoCabecera? _cab;
+    private List<CajaBancosLinea> _lineas = new();
+    private List<CajaBancoOrigen> _origen = new();
+    private CajaBancoTipoOperacion? _tipo;
+    private CajaBancosPide _pide = CajaBancosReglas.Pide(CajaBancosReglas.Caja, null);
+    private decimal _num;
+    /// <summary>El titulo lo pinta el MudDialog y no se entera de lo que carga la ficha: el numero sale de la fila elegida mientras llega.</summary>
+    private decimal NumTitulo => _num > 0 ? _num : (Item?.NUM_OPERACION ?? 0);
+    private bool _saving;
+    private string? _cuentaId, _cuentaDestinoId, _textoEntidad;
+    private int _claveEntidad;
+    private List<ComboboxItem> _entidadItems = new();
+    private bool _soloLectura => Modo == CrudModo.Read;
+
+    private List<ComboboxItem> _tipos => Combos.TIPOS_OPERACION.Select(t => new ComboboxItem { Id = t.COD_TIPO_OPERACION, Texto = t.DES_TIPO_OPERACION?.Trim() ?? t.COD_TIPO_OPERACION }).ToList();
+    private List<ComboboxItem> _monedas => Combos.MONEDAS.Select(x => new ComboboxItem { Id = x.COD_MONEDA, Texto = x.DES_MONEDA ?? x.COD_MONEDA }).ToList();
+    private List<ComboboxItem> _formas => Combos.FORMAS_PAGO.Select(x => new ComboboxItem { Id = x.COD_FORMA_PAGO.ToString(), Texto = x.DES_FORMA_PAGO ?? "" }).ToList();
+    private List<ComboboxItem> _cajas => Combos.CAJAS.Select(c => new ComboboxItem { Id = c.COD_CAJA, Texto = (c.DES_CAJA ?? c.COD_CAJA) + (c.FLG_APERTURADA ? $" · aperturada {c.FEC_APERTURA:dd/MM/yyyy}" : " · sin aperturar") }).ToList();
+    private List<ComboboxItem> _cajasDestino => Combos.CAJAS.Where(c => !(Clase == CajaBancosReglas.Caja && c.COD_CAJA == _m.COD_CAJA)).Select(c => new ComboboxItem { Id = c.COD_CAJA, Texto = (c.DES_CAJA ?? c.COD_CAJA) + (c.FLG_APERTURADA ? "" : " · sin aperturar") }).ToList();
+    private static string CuentaId(string banco, string cuenta) => $"{banco}|{cuenta}";
+    private static ComboboxItem CuentaItem(CajaBancoCuenta c) => new() { Id = CuentaId(c.COD_BANCO, c.NUM_CUENTA_BANCARIA), Texto = $"{c.DES_BANCO} · {c.NUM_CUENTA_BANCARIA} ({c.COD_MONEDA})" };
+    private List<ComboboxItem> _cuentas => Combos.CUENTAS.Select(CuentaItem).ToList();
+    // con "Entre cuentas de la empresa" (FLG_ENTRE_EMPRESA del tipo) el destino solo puede ser una cuenta de la EMPRESA; el origen puede ser cualquiera de las habilitadas
+    private List<ComboboxItem> _cuentasDestino => Combos.CUENTAS.Where(c => (_tipo?.FLG_ENTRE_EMPRESA != true || c.FLG_CUENTA_EMPRESA) && !(Clase == CajaBancosReglas.Banco && CuentaId(c.COD_BANCO, c.NUM_CUENTA_BANCARIA) == _cuentaId)
+        && (string.IsNullOrEmpty(_m.COD_MONEDA) || c.COD_MONEDA == _m.COD_MONEDA)).Select(CuentaItem).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (Modo == CrudModo.Create) { _m.COD_MONEDA = Combos.MONEDAS.FirstOrDefault(x => x.COD_MONEDA == "PEN")?.COD_MONEDA ?? Combos.MONEDAS.FirstOrDefault()?.COD_MONEDA; return; }
+        if (Item is null) return;
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<CajaBancoDocumento>>($"{ApiRoutes.Finanzas.CajaBancos}/{Clase}/{Item.NUM_OPERACION:0}");
+            if (r?.Data is not { } d) return;
+            _cab = d.Cabecera; _num = d.Cabecera.NUM_OPERACION; _origen = d.Origen ?? new();
+            if (_origen.Count == 0 && d.Detalle.Any(x => x.COD_ENTIDAD is > 0))
+                _origen = d.Detalle.Where(x => x.COD_ENTIDAD is > 0).Select(x => new CajaBancoOrigen { TIPO_ORIGEN = "DETALLE", NUM_ORIGEN = _num, DES_ORIGEN = "Detalle de la entrega", DES_NOMBRE = x.DES_ENTIDAD, DES_CARGO = null, VAL_IMPORTE = x.VAL_OPERACION ?? 0 }).ToList();
+            _m.NUM_OPERACION = _num; _m.COD_TIPO_OPERACION = d.Cabecera.COD_TIPO_OPERACION ?? ""; _m.FEC_OPERACION = d.Cabecera.FEC_OPERACION;
+            _m.COD_CAJA = d.Cabecera.COD_CAJA; _m.COD_BANCO = d.Cabecera.COD_BANCO; _m.NUM_CUENTA_BANCARIA = d.Cabecera.NUM_CUENTA_BANCARIA; _m.NUM_OPERACION_BANCARIA = d.Cabecera.NUM_OPERACION_BANCARIA;
+            _m.COD_MONEDA = d.Cabecera.COD_MONEDA; _m.FAC_TIPO_CAMBIO = d.Cabecera.FAC_TIPO_CAMBIO; _m.COD_ENTIDAD = d.Cabecera.COD_ENTIDAD; _m.VAL_OPERACION = d.Cabecera.VAL_OPERACION;
+            _m.COD_BANCO_DESTINO = d.Cabecera.COD_BANCO_DESTINO; _m.NUM_CUENTA_BANCARIA_DESTINO = d.Cabecera.NUM_CUENTA_BANCARIA_DESTINO; _m.COD_CAJA_DESTINO = d.Cabecera.COD_CAJA_DESTINO;
+            _m.DES_OBSERVACION = d.Cabecera.DES_OBSERVACION; _m.NUM_PROYECTO = d.Cabecera.NUM_PROYECTO;
+            _cuentaId = string.IsNullOrEmpty(_m.COD_BANCO) ? null : CuentaId(_m.COD_BANCO!, _m.NUM_CUENTA_BANCARIA ?? "");
+            _cuentaDestinoId = string.IsNullOrEmpty(_m.COD_BANCO_DESTINO) ? null : CuentaId(_m.COD_BANCO_DESTINO!, _m.NUM_CUENTA_BANCARIA_DESTINO ?? "");
+            _tipo = Combos.TIPOS_OPERACION.FirstOrDefault(t => t.COD_TIPO_OPERACION == _m.COD_TIPO_OPERACION);
+            _pide = CajaBancosReglas.Pide(Clase, _tipo);
+            _textoEntidad = d.Cabecera.DES_ENTIDAD;
+            if (_m.COD_ENTIDAD is > 0) { _entidadItems = new() { new ComboboxItem { Id = _m.COD_ENTIDAD?.ToString("0") ?? "", Texto = d.Cabecera.DES_ENTIDAD ?? "" } }; _claveEntidad++; }
+            if (_pide.Comprobantes)
+            {
+                if (_soloLectura) _lineas = d.Detalle.Select(x => new CajaBancosLinea { NumRegistro = x.NUM_REGISTRO_COMPROBANTES ?? 0, NumLetra = x.NUM_LETRA ?? 0, Comprobante = Texto(x.COD_TIPO_COMPROBANTE_PAGO, x.NUM_COMPROBANTE_PAGO), PorPagar = x.VAL_TOTAL ?? 0, Elegida = true, Importe = x.VAL_OPERACION ?? 0, CodFormaPago = x.COD_FORMA_PAGO }).ToList();
+                else await CargarPorPagar(d.Detalle);
+            }
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(CajaBancosOperacionDialog), nameof(OnInitializedAsync)); }
+    }
+
+    private static string Texto(string? tipo, string? numero) => (tipo ?? "").Trim() == "LET" ? "Letra " + numero?.Trim() : string.Join(" ", new[] { tipo?.Trim(), numero?.Trim() }.Where(x => !string.IsNullOrEmpty(x)));
+
+    /// <summary>Trae los comprobantes por pagar de la entidad; lo que ya tenia la operacion (al editar) queda elegido.</summary>
+    private async Task CargarPorPagar(IEnumerable<CajaBancoDetalle>? previas = null)
+    {
+        var previo = (previas?.ToDictionary(x => x.NUM_LETRA is > 0 ? "L" + x.NUM_LETRA.Value.ToString("0") : "C" + (x.NUM_REGISTRO_COMPROBANTES ?? 0).ToString("0"))) ?? _lineas.Where(l => l.Elegida).ToDictionary(l => l.Clave, l => new CajaBancoDetalle { NUM_REGISTRO_COMPROBANTES = l.EsLetra ? null : l.NumRegistro, NUM_LETRA = l.EsLetra ? l.NumLetra : null, VAL_OPERACION = l.Importe, COD_FORMA_PAGO = l.CodFormaPago });
+        _lineas = new();
+        if (_m.COD_ENTIDAD is null or 0) return;
+        try
+        {
+            var ruta = $"{ApiRoutes.Finanzas.CajaBancos}/por-pagar?COD_ENTIDAD={_m.COD_ENTIDAD:0}&COD_MONEDA={Uri.EscapeDataString(_m.COD_MONEDA ?? "")}&NUM_OPERACION={_num:0}&COBRO={(_tipo?.FLG_POSITIVO == true ? "true" : "false")}";
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<CajaBancoPorPagar>>>(ruta);
+            foreach (var c in r?.Data ?? new())
+            {
+                var linea = new CajaBancosLinea { NumRegistro = c.NUM_REGISTRO, NumLetra = c.NUM_LETRA, Comprobante = Texto(c.COD_TIPO_COMPROBANTE_PAGO, c.NUM_COMPROBANTE_PAGO), PorPagar = c.VAL_POR_PAGAR, Importe = c.VAL_POR_PAGAR, CodFormaPago = _tipo?.COD_FORMA_PAGO };
+                if (previo.TryGetValue(linea.Clave, out var p)) { linea.Elegida = true; linea.Importe = p.VAL_OPERACION ?? c.VAL_POR_PAGAR; linea.CodFormaPago = p.COD_FORMA_PAGO ?? linea.CodFormaPago; }
+                _lineas.Add(linea);
+            }
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(CajaBancosOperacionDialog), nameof(CargarPorPagar)); }
+    }
+
+    private async Task CambiarTipo(string? v)
+    {
+        _m.COD_TIPO_OPERACION = v ?? "";
+        _tipo = Combos.TIPOS_OPERACION.FirstOrDefault(t => t.COD_TIPO_OPERACION == v);
+        _pide = CajaBancosReglas.Pide(Clase, _tipo);
+        if (!_pide.Comprobantes) _lineas = new(); else await CargarPorPagar();
+        foreach (var l in _lineas.Where(l => l.CodFormaPago is null)) l.CodFormaPago = _tipo?.COD_FORMA_PAGO;
+    }
+
+    private void CambiarCaja(string? v)
+    {
+        _m.COD_CAJA = v;
+        // la fecha por defecto es la de la apertura vigente de la caja (solo se opera en esa fecha)
+        if (Modo == CrudModo.Create && Combos.CAJAS.FirstOrDefault(c => c.COD_CAJA == v) is { FLG_APERTURADA: true, FEC_APERTURA: { } f }) _m.FEC_OPERACION = f;
+    }
+
+    private void CambiarCuenta(string? v)
+    {
+        _cuentaId = v;
+        var c = Combos.CUENTAS.FirstOrDefault(x => CuentaId(x.COD_BANCO, x.NUM_CUENTA_BANCARIA) == v);
+        _m.COD_BANCO = c?.COD_BANCO; _m.NUM_CUENTA_BANCARIA = c?.NUM_CUENTA_BANCARIA;
+        if (c?.COD_MONEDA is { Length: > 0 } mon && mon != _m.COD_MONEDA) { _m.COD_MONEDA = mon; _ = CargarPorPagar(); }
+    }
+
+    private void CambiarCuentaDestino(string? v)
+    {
+        _cuentaDestinoId = v;
+        var c = Combos.CUENTAS.FirstOrDefault(x => CuentaId(x.COD_BANCO, x.NUM_CUENTA_BANCARIA) == v);
+        _m.COD_BANCO_DESTINO = c?.COD_BANCO; _m.NUM_CUENTA_BANCARIA_DESTINO = c?.NUM_CUENTA_BANCARIA;
+    }
+
+    private async Task CambiarMoneda(string? v) { _m.COD_MONEDA = v; if (_pide.Comprobantes) await CargarPorPagar(); }
+
+    private async Task ElegirEntidad(string? v)
+    {
+        _m.COD_ENTIDAD = decimal.TryParse(v, NumberStyles.Number, CultureInfo.InvariantCulture, out var e) ? e : null;
+        var elegido = _entidadItems.FirstOrDefault(c => c.Id == v);
+        _textoEntidad = elegido?.Texto;
+        _lineas = new();
+        await CargarPorPagar();
+    }
+
+    private async Task<IEnumerable<ComboboxItem>> BuscarEntidad(string? texto, CancellationToken ct)
+    {
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<CajaBancoBusqueda>>>($"{ApiRoutes.Finanzas.CajaBancos}/entidades?search={Uri.EscapeDataString(texto ?? "")}{(_tipo is { FLG_RENDICION_CUENTAS: true } ? "&persona=true" : "")}", ct);
+            _entidadItems = (r?.Data ?? new()).Select(x => new ComboboxItem { Id = x.Id ?? "", Texto = x.Texto ?? "" }).ToList();
+            return _entidadItems;
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(CajaBancosOperacionDialog), nameof(BuscarEntidad)); return Enumerable.Empty<ComboboxItem>(); }
+    }
+
+    private void Elegir(CajaBancosLinea l, bool v) { l.Elegida = v; if (v && l.Importe <= 0) l.Importe = l.PorPagar; }
+
+    private async Task Submit()
+    {
+        if (_soloLectura) { await Cerrar(false); return; }
+        var falta = CajaBancosReglas.Falta(Clase, _tipo, _m, _lineas);
+        if (falta is not null) { Snackbar.Add(falta, Severity.Warning); return; }
+        _saving = true;
+        var dto = CajaBancosReglas.Armar(Clase, _tipo!, _m, _lineas);
+        var ruta = $"{ApiRoutes.Finanzas.CajaBancos}/{Clase}";
+        var resp = Modo == CrudModo.Create ? await Http.PostAsJsonAsync(ruta, dto) : await Http.PutAsJsonAsync($"{ruta}/{_num:0}", dto);
+        _saving = false;
+        if (resp.IsSuccessStatusCode) { Snackbar.Add(Modo == CrudModo.Create ? "Operación registrada." : "Operación modificada.", Severity.Success); await Cerrar(true); }
+        else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(CajaBancosOperacionDialog), nameof(Submit));
+    }
+}

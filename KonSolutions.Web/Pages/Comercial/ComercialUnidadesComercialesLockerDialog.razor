@@ -1,0 +1,360 @@
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Shared.Common
+@using System.Globalization
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+@inject ConfigService ConfigSvc
+
+@* LOCKER: filas x columnas de casilleros que se generan solos, con la nomenclatura elegida, y vista 3D (arrastra para girar).
+   Fila 1 = la de ARRIBA, columna 1 = la de la IZQUIERDA, mirando el locker de frente. *@
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2" style="width:100%;">
+            <MudIcon Icon="@Icons.Material.Filled.Lock" Color="Color.Primary" />
+            <span>Casilleros · @NumUnidad @DesUnidad</span>
+            <MudSpacer />
+            <MudTooltip Text="@(_completa ? "Volver al tamaño normal" : "Expandir: pantalla completa, la grilla de sub unidades ocupa todo")">
+                <MudIconButton Icon="@(_completa ? Icons.Material.Filled.FullscreenExit : Icons.Material.Filled.Fullscreen)" Size="Size.Small" OnClick="AlternarPantallaCompleta" />
+            </MudTooltip>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <style>
+            .mud-dialog:has(.kx-lk-completa) { display:flex; flex-direction:column; }
+            .mud-dialog:has(.kx-lk-completa) .mud-dialog-content { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
+            .kx-lk-completa { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; }
+            .kx-lk-completa .kx-lk-grilla { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; }
+            .kx-lk-scroll .mud-table { height:100%; display:flex; flex-direction:column; }
+            .kx-lk-scroll .mud-table-container { flex:1 1 auto; min-height:0; height:auto !important; overflow:auto; }
+            .kx-lk-scroll .mud-table-pagination { flex:0 0 auto; }
+            .kx-lk-completa .kx-lk-scroll { flex:1 1 0; min-height:0; height:auto !important; }
+        </style>
+        <div class="@(_completa ? "kx-lk-completa" : "")">
+        <MudGrid Spacing="2">
+            <MudItem xs="12" md="4">
+                <MudNumericField T="int?" @bind-Value="_filas" Label="Número de filas" Min="1" Max="50" Class="mb-3" />
+                <MudNumericField T="int?" @bind-Value="_columnas" Label="Número de columnas" Min="1" Max="50" Class="mb-3" />
+                <MudText Typo="Typo.caption" Class="mono" Style="opacity:.55;display:block;">NOMENCLATURA</MudText>
+                <MudRadioGroup T="string" @bind-Value="_nomenclatura" Class="mb-2">
+                    <MudRadio T="string" Value="@("LN")" Color="Color.Primary">Letra + número (fila A, columna 1 → A1)</MudRadio>
+                    <MudRadio T="string" Value="@("NL")" Color="Color.Primary">Número + letra (fila 1, columna A → 1A)</MudRadio>
+                </MudRadioGroup>
+                <MudText Typo="Typo.caption" Class="mono" Style="opacity:.55;display:block;">DIMENSIONES DEL LOCKER (cm)</MudText>
+                <MudGrid Spacing="2">
+                    <MudItem xs="4"><MudNumericField T="int?" @bind-Value="_ancho" Label="Ancho" Min="1" Class="mb-3" /></MudItem>
+                    <MudItem xs="4"><MudNumericField T="int?" @bind-Value="_prof" Label="Profundidad" Min="1" Class="mb-3" /></MudItem>
+                    <MudItem xs="4"><MudNumericField T="int?" @bind-Value="_alto" Label="Alto" Min="1" Class="mb-3" /></MudItem>
+                </MudGrid>
+                <MudText Class="mono mb-1" Style="opacity:.5;font-size:.72rem;">Ancho y profundidad son los de su huella en el plano; al generar se guardan las tres.</MudText>
+                @if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">@_error</MudAlert> }
+                <MudText Class="mono mb-2" Style="opacity:.6;font-size:.78rem;">
+                    @(_casilleros.Count == 0 ? "Aún no tiene sub unidades." : $"{_casilleros.Count} sub unidades generadas ({_cfg?.NUM_FILAS} filas × {_cfg?.NUM_COLUMNAS} columnas).")
+                    @(Dimensiones)
+                </MudText>
+                <div class="d-flex gap-2 flex-wrap">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.AutoFixHigh" Disabled="@_guardando" OnClick="Generar">
+                        @(_casilleros.Count == 0 ? "Generar casilleros" : "Volver a generar")
+                    </MudButton>
+                    @if (_casilleros.Count > 0)
+                    {
+                        <MudButton Variant="Variant.Text" Color="Color.Error" StartIcon="@Icons.Material.Filled.DeleteSweep" Disabled="@_guardando" OnClick="Quitar">Quitar casilleros</MudButton>
+                    }
+                </div>
+            </MudItem>
+            <MudItem xs="12" md="8">
+                @if (_cargando) { <div class="d-flex justify-center pa-8"><MudProgressCircular Indeterminate="true" /></div> }
+                else if (_filas is > 0 and <= 50 && _columnas is > 0 and <= 50)
+                {
+                    <div class="d-flex gap-4 align-center mb-1 flex-wrap">
+                        <div style="width:180px;"><MudText Class="mono" Style="font-size:.72rem;opacity:.6;">Giro @_rotY°</MudText><MudSlider T="int" @bind-Value="_rotY" Min="-180" Max="180" Size="Size.Small" /></div>
+                        <div style="width:180px;"><MudText Class="mono" Style="font-size:.72rem;opacity:.6;">Inclinación @_rotX°</MudText><MudSlider T="int" @bind-Value="_rotX" Min="-80" Max="80" Size="Size.Small" /></div>
+                        <div style="width:200px;"><MudText Class="mono" Style="font-size:.72rem;opacity:.6;">Zoom @_zoom%</MudText><MudSlider T="int" @bind-Value="_zoom" Min="50" Max="400" Step="10" Size="Size.Small" /></div>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => { _rotX = -12; _rotY = -28; _zoom = 170; })">Vista inicial</MudButton>
+                    </div>
+                    <div style="@($"perspective:1400px;height:{Inv(Math.Min(Esc * Math.Max(Ancho, Alto) + 120, _completa ? 360 : 560))}px;display:flex;align-items:center;justify-content:center;cursor:grab;background:rgba(0,0,0,.03);border:1px solid var(--line);border-radius:4px;overflow:hidden;touch-action:none;")"
+                         @onpointerdown="@(e => { _arrastra = true; _x0 = e.ClientX; _y0 = e.ClientY; _ry0 = _rotY; _rx0 = _rotX; })"
+                         @onwheel="OnWheel" @onwheel:preventDefault @onpointermove="OnMove" @onpointerup="@(() => _arrastra = false)" @onpointerleave="@(() => _arrastra = false)">
+                        <div style="@EstiloCaja">
+                            <div style="@Cara(Ancho, Alto, $"translateZ({Inv(Esc * Prof / 2)}px)")">
+                                <div style="@($"display:grid;width:100%;height:100%;grid-template-columns:repeat({_columnas},1fr);grid-template-rows:repeat({_filas},1fr);gap:2px;padding:2px;box-sizing:border-box;")">
+                                    @for (var f = 1; f <= _filas; f++)
+                                    {
+                                        for (var c = 1; c <= _columnas; c++)
+                                        {
+                                            <div style="border:1px solid #0b2a44;background:rgba(255,255,255,.55);display:flex;align-items:center;justify-content:center;font:700 12px monospace;color:#0b2a44;user-select:none;">@NombreCelda(f, c)</div>
+                                        }
+                                    }
+                                </div>
+                            </div>
+                            <div style="@Cara(Ancho, Alto, $"rotateY(180deg) translateZ({Inv(Esc * Prof / 2)}px)")"></div>
+                            <div style="@Cara(Prof, Alto, $"rotateY(-90deg) translateZ({Inv(Esc * Ancho / 2)}px)")"></div>
+                            <div style="@Cara(Prof, Alto, $"rotateY(90deg) translateZ({Inv(Esc * Ancho / 2)}px)")"></div>
+                            <div style="@Cara(Ancho, Prof, $"rotateX(90deg) translateZ({Inv(Esc * Alto / 2)}px)")"></div>
+                            <div style="@Cara(Ancho, Prof, $"rotateX(-90deg) translateZ({Inv(Esc * Alto / 2)}px)")"></div>
+                        </div>
+                    </div>
+                    <MudText Class="mono mt-1" Style="opacity:.55;font-size:.75rem;">Arrastra para girar el locker. Vista previa con los valores de la izquierda; se guarda al generar.</MudText>
+                }
+                else { <MudText Class="mono pa-6" Style="opacity:.5;">Indica filas y columnas (de 1 a 50) para ver el locker en 3D.</MudText> }
+            </MudItem>
+        </MudGrid>
+            @if (_casilleros.Count > 0)
+            {
+                <div class="kx-lk-grilla">
+                    <MudText Typo="Typo.caption" Class="mono" Style="opacity:.55;display:block;">SUB UNIDADES (CASILLEROS) · edita la descripción y el estado directamente en la grilla (se guarda al salir del campo o al elegir el estado)</MudText>
+                    <div class="d-flex justify-end"><GridClearFiltersButton OnClear="LimpiarFiltrosSub" HasFilters="@(_filtrosSub.Any(f => f.Value is not null))" /></div>
+                    @if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">@_error</MudAlert> }
+                    <MudPaper Elevation="0" Class="kx-lk-scroll" Style="border:1px solid var(--line);height:300px;">
+                        <MudDataGrid T="ComercialSubUnidad" Items="_subVisibles" Dense="true" Hover="true" Striped="true" Height="100%" FixedHeader="true"
+                                     RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica">
+                            <Columns>
+                                <TemplateColumn Sortable="false" Title="Código" Width="90px" CellStyle="text-align:center;" HeaderStyle="text-align:center;">
+                                    <HeaderTemplate>
+                                        <div class="d-flex align-center gap-1"><EncabezadoOrdenable Texto="Código" Activo="@(_ordenSub == 0)" Ascendente="_ordenSubAsc" OnClick="@(() => OrdenarPor(0))" />
+                                            <FiltroExcelColumna T="ComercialSubUnidad" ItemsBase="@BaseSub(0)" ValorDe="@(x => ValorSub(x, 0))"
+                                                                ValoresActivos="_filtrosSub.GetValueOrDefault(0)" ValoresActivosChanged="@(v => FiltrarSub(0, v))" />
+                                        </div>
+                                    </HeaderTemplate>
+                                    <CellTemplate>@context.Item.COD_SUB_UNIDAD_COMERCIAL</CellTemplate>
+                                </TemplateColumn>
+                                <TemplateColumn Sortable="false" Title="Descripción">
+                                    <HeaderTemplate>
+                                        <div class="d-flex align-center gap-1"><EncabezadoOrdenable Texto="Descripción" Activo="@(_ordenSub == 1)" Ascendente="_ordenSubAsc" OnClick="@(() => OrdenarPor(1))" />
+                                            <FiltroExcelColumna T="ComercialSubUnidad" ItemsBase="@BaseSub(1)" ValorDe="@(x => ValorSub(x, 1))"
+                                                                ValoresActivos="_filtrosSub.GetValueOrDefault(1)" ValoresActivosChanged="@(v => FiltrarSub(1, v))" />
+                                        </div>
+                                    </HeaderTemplate>
+                                    <CellTemplate>
+                                        <CampoTexto Tabla="COMERCIAL.SUB_UNIDADES_COMERCIALES" Columna="DES_SUB_UNIDAD_COMERCIAL" MostrarLabel="false" Immediate="false" Class="my-1"
+                                                    Value="@context.Item.DES_SUB_UNIDAD_COMERCIAL" ValueChanged="@(v => GuardarFila(context.Item, v, context.Item.COD_ESTADO))" />
+                                    </CellTemplate>
+                                </TemplateColumn>
+                                <TemplateColumn Sortable="false" Title="Fila / Columna" Width="140px" CellStyle="text-align:center;" HeaderStyle="text-align:center;">
+                                    <HeaderTemplate>
+                                        <div class="d-flex align-center gap-1"><EncabezadoOrdenable Texto="Fila / Columna" Activo="@(_ordenSub == 2)" Ascendente="_ordenSubAsc" OnClick="@(() => OrdenarPor(2))" />
+                                            <FiltroExcelColumna T="ComercialSubUnidad" ItemsBase="@BaseSub(2)" ValorDe="@(x => ValorSub(x, 2))"
+                                                                ValoresActivos="_filtrosSub.GetValueOrDefault(2)" ValoresActivosChanged="@(v => FiltrarSub(2, v))" />
+                                        </div>
+                                    </HeaderTemplate>
+                                    <CellTemplate>@context.Item.NUM_FILA / @context.Item.NUM_COLUMNA</CellTemplate>
+                                </TemplateColumn>
+                                <TemplateColumn Sortable="false" Title="Estado" Width="220px">
+                                    <HeaderTemplate>
+                                        <div class="d-flex align-center gap-1"><EncabezadoOrdenable Texto="Estado" Activo="@(_ordenSub == 3)" Ascendente="_ordenSubAsc" OnClick="@(() => OrdenarPor(3))" />
+                                            <FiltroExcelColumna T="ComercialSubUnidad" ItemsBase="@BaseSub(3)" ValorDe="@(x => ValorSub(x, 3))"
+                                                                ValoresActivos="_filtrosSub.GetValueOrDefault(3)" ValoresActivosChanged="@(v => FiltrarSub(3, v))" />
+                                        </div>
+                                    </HeaderTemplate>
+                                    <CellTemplate>
+                                        <AriaCombo TItem="ComboboxItem" Items="_estadosSub" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)"
+                                                   Value="@context.Item.COD_ESTADO?.ToString()" ValueChanged="@(v => GuardarFila(context.Item, context.Item.DES_SUB_UNIDAD_COMERCIAL, short.TryParse(v, out var n) ? n : null))"
+                                                   Label="" Class="my-1" />
+                                    </CellTemplate>
+                                </TemplateColumn>
+                            </Columns>
+                            <PagerContent><MudDataGridPager T="ComercialSubUnidad" /></PagerContent>
+                        </MudDataGrid>
+                    </MudPaper>
+                </div>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton StartIcon="@Icons.Material.Filled.Close" OnClick="@(() => MudDialog.Close(DialogResult.Ok(true)))" Variant="Variant.Filled" Style="@EstilosBoton.Cancelar">Cerrar</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public short NumUnidad { get; set; }
+    [Parameter] public string? DesUnidad { get; set; }
+
+    private ComercialLockerConfig? _cfg;
+    private List<ComercialSubUnidad> _casilleros = new();
+    private int? _filas, _columnas, _alto, _ancho, _prof;
+    private string _nomenclatura = "LN";
+    private string? _error;
+    private bool _cargando = true, _guardando, _arrastra;
+    private int _rotX = -12, _rotY = -28, _rx0, _ry0;
+    private double _x0, _y0;
+
+    /// <summary>Código de un casillero: LN = letra de la fila + número de la columna (A1); NL = número de la fila + letra de la columna (1A). Igual que el SP de generación.</summary>
+    public static string Nombre(string? nomenclatura, int fila, int columna)
+        => string.Equals(nomenclatura, "NL", StringComparison.OrdinalIgnoreCase)
+            ? $"{fila}{(char)(64 + columna)}" : $"{(char)(64 + fila)}{columna}";
+
+    private static string Inv(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
+
+    // medidas del 3D en cm: lo que se sepa del plano y del alto; si falta, se estima por la cantidad de casilleros (cada uno ~35 cm)
+    private double Ancho => _ancho is > 0 ? _ancho.Value : Math.Max(1, _columnas ?? 1) * 35;
+    private double Prof  => _prof is > 0 ? _prof.Value : 45;
+    private double Alto  => _alto is > 0 ? _alto.Value : Math.Max(1, _filas ?? 1) * 35;
+    private double Esc   => (_completa ? 220.0 : 380.0) * _zoom / 100.0 / Math.Max(Ancho, Math.Max(Alto, Prof));
+    private string Dimensiones => _ancho is > 0 && _prof is > 0 ? $"Ancho {_ancho} cm · profundidad {_prof} cm." : "Sin ancho y profundidad definidos: se estima el tamaño.";
+
+    private string EstiloCaja => $"position:relative;width:{Inv(Esc * Ancho)}px;height:{Inv(Esc * Alto)}px;transform-style:preserve-3d;transform:rotateX({_rotX}deg) rotateY({_rotY}deg);";
+    private string Cara(double w, double h, string transform)
+        => $"position:absolute;left:{Inv((Esc * Ancho - Esc * w) / 2)}px;top:{Inv((Esc * Alto - Esc * h) / 2)}px;width:{Inv(Esc * w)}px;height:{Inv(Esc * h)}px;background:rgba(37,99,235,.28);border:2px solid #0b2a44;box-sizing:border-box;transform:{transform};backface-visibility:visible;";
+
+    private void OnMove(PointerEventArgs e)
+    {
+        if (!_arrastra) return;
+        _rotY = (int)Math.Clamp(_ry0 + (e.ClientX - _x0) * 0.5, -180, 180);
+        _rotX = (int)Math.Clamp(_rx0 - (e.ClientY - _y0) * 0.5, -80, 80);
+    }
+
+    // ordenamiento y filtros de la grilla (mismo mecanismo que las demas grillas)
+    private readonly Dictionary<int, HashSet<string>?> _filtrosSub = new();
+    private int? _ordenSub;
+    private bool _ordenSubAsc = true;
+    private void OrdenarPor(int c) { if (_ordenSub == c) _ordenSubAsc = !_ordenSubAsc; else { _ordenSub = c; _ordenSubAsc = true; } }
+    private static string ValorSub(ComercialSubUnidad k, int c) => c switch
+    {
+        0 => k.COD_SUB_UNIDAD_COMERCIAL.ToString(CultureInfo.InvariantCulture),
+        1 => k.DES_SUB_UNIDAD_COMERCIAL ?? "",
+        2 => $"{k.NUM_FILA} / {k.NUM_COLUMNA}",
+        _ => k.DES_ESTADO ?? ""
+    };
+    private List<ComercialSubUnidad> AplicarSub(int excepto)
+    {
+        IEnumerable<ComercialSubUnidad> q = _casilleros;
+        foreach (var (c, v) in _filtrosSub) if (c != excepto && v is not null) q = q.Where(x => v.Contains(ValorSub(x, c)));
+        return q.ToList();
+    }
+    private List<ComercialSubUnidad> BaseSub(int c) => AplicarSub(c);
+    private List<ComercialSubUnidad> _subVisibles
+    {
+        get
+        {
+            var l = AplicarSub(-1);
+            if (_ordenSub is null) return l;
+            // codigo y fila/columna ordenan por el numero de la sub unidad (A10 despues de A9)
+            Func<ComercialSubUnidad, object> clave = _ordenSub is 0 or 2 ? x => x.COD_SUB_UNIDAD_COMERCIAL : x => ValorSub(x, _ordenSub.Value);
+            return (_ordenSubAsc ? l.OrderBy(clave) : l.OrderByDescending(clave)).ToList();
+        }
+    }
+    private void FiltrarSub(int c, HashSet<string>? v) { _filtrosSub[c] = v; StateHasChanged(); }
+    private void LimpiarFiltrosSub() { foreach (var k in _filtrosSub.Keys.ToList()) _filtrosSub[k] = null; StateHasChanged(); }
+
+    private bool _completa;
+    private int _zoom = 170;
+    private void OnWheel(Microsoft.AspNetCore.Components.Web.WheelEventArgs e) => _zoom = Math.Clamp(_zoom + (e.DeltaY < 0 ? 10 : -10), 50, 400);
+    private List<ComboboxItem> _estadosSub = new();
+    private int? _tipoEstadoSub;
+    private class EstadoDetalleDto { public int CodEstado { get; set; } public string? DesEstado { get; set; } }
+    private class EstadosTablaDto { public int? CodTipoEstado { get; set; } public List<ComboboxItem> Estados { get; set; } = new(); public List<EstadoDetalleDto>? EstadosDetalle { get; set; } }
+
+    private Task AlternarPantallaCompleta()
+    {
+        _completa = !_completa;
+        MudDialog.SetOptions(new DialogOptions { FullScreen = _completa, MaxWidth = _completa ? null : MaxWidth.ExtraLarge, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Estados de COMERCIAL.SUB_UNIDADES_COMERCIALES (tipo 445), una sola vez para toda la grilla.</summary>
+    private async Task CargarEstadosAsync()
+    {
+        if (_estadosSub.Count > 0) return;
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<EstadosTablaDto>>($"{ApiRoutes.Seguridad.EstadosPorTabla}?desTabla={Uri.EscapeDataString("COMERCIAL.SUB_UNIDADES_COMERCIALES")}");
+            _estadosSub = r?.Data?.EstadosDetalle is { Count: > 0 } det
+                ? det.Select(x => new ComboboxItem { Id = x.CodEstado.ToString(), Texto = x.DesEstado ?? "" }).ToList()
+                : r?.Data?.Estados ?? new();
+            _tipoEstadoSub = r?.Data?.CodTipoEstado;
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialUnidadesComercialesLockerDialog), nameof(CargarEstadosAsync)); }
+    }
+
+    /// <summary>Guarda una fila de la grilla (descripcion y/o estado) en cuanto se edita.</summary>
+    private async Task GuardarFila(ComercialSubUnidad k, string? des, short? estado)
+    {
+        _error = null;
+        des = des?.Trim();
+        if (string.IsNullOrEmpty(des)) { _error = "La descripción de la sub unidad es obligatoria."; await Cargar(); return; }
+        if (des == k.DES_SUB_UNIDAD_COMERCIAL && estado == k.COD_ESTADO) return;
+        var resp = await Http.PutAsJsonAsync(ApiRoutes.Comercial.UnidadesComercialesCasilleros_Update,
+            new ComercialSubUnidadUpdate { NUM_UNIDAD_COMERCIAL = NumUnidad, COD_SUB_UNIDAD_COMERCIAL = k.COD_SUB_UNIDAD_COMERCIAL, DES_SUB_UNIDAD_COMERCIAL = des,
+                COD_TIPO_ESTADO = (short?)(_tipoEstadoSub ?? k.COD_TIPO_ESTADO), COD_ESTADO = estado });
+        if (resp.IsSuccessStatusCode)
+        {
+            k.DES_SUB_UNIDAD_COMERCIAL = des; k.COD_ESTADO = estado; k.COD_TIPO_ESTADO = (short?)(_tipoEstadoSub ?? k.COD_TIPO_ESTADO);
+            k.DES_ESTADO = _estadosSub.FirstOrDefault(x => x.Id == estado?.ToString())?.Texto ?? k.DES_ESTADO;
+            Snackbar.Add($"Sub unidad {k.COD_SUB_UNIDAD_COMERCIAL} guardada.", Severity.Success);
+        }
+        else { _error = await MensajeAsync(resp); await Cargar(); }
+    }
+
+    /// <summary>Texto de cada celda del 3D: la descripcion guardada de la sub unidad (editable) si lo dibujado es lo generado; si no, la vista previa por nomenclatura.</summary>
+    private string NombreCelda(int fila, int columna)
+    {
+        if (_cfg is { NUM_FILAS: > 0, NUM_COLUMNAS: > 0 } && _filas == _cfg.NUM_FILAS && _columnas == _cfg.NUM_COLUMNAS && _nomenclatura == _cfg.COD_NOMENCLATURA_CASILLERO)
+        {
+            var cod = (fila - 1) * _cfg.NUM_COLUMNAS!.Value + columna;
+            var k = _casilleros.FirstOrDefault(x => x.COD_SUB_UNIDAD_COMERCIAL == cod);
+            if (k is not null && !string.IsNullOrWhiteSpace(k.DES_SUB_UNIDAD_COMERCIAL)) return k.DES_SUB_UNIDAD_COMERCIAL!;
+        }
+        return Nombre(_nomenclatura, fila, columna);
+    }
+
+    protected override async Task OnInitializedAsync() => await Cargar();
+
+    private async Task Cargar()
+    {
+        _cargando = true;
+        try
+        {
+            await CargarEstadosAsync();
+            _cfg = await Http.SafeGetAsync<ComercialLockerConfig>(ApiRoutes.Comercial.UnidadesComercialesLocker(NumUnidad));
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<ComercialSubUnidad>>>(ApiRoutes.Comercial.UnidadesComercialesCasilleros(NumUnidad));
+            _casilleros = r?.Data ?? new();
+            if (_cfg is not null)
+            {
+                _filas = _cfg.NUM_FILAS ?? _filas; _columnas = _cfg.NUM_COLUMNAS ?? _columnas; _alto = _cfg.VAL_ALTO_CENTIMETROS ?? _alto; _ancho = _cfg.NUM_LONGITUD_ANCHO ?? _ancho; _prof = _cfg.NUM_LONGITUD_LARGO ?? _prof;
+                if (!string.IsNullOrWhiteSpace(_cfg.COD_NOMENCLATURA_CASILLERO)) _nomenclatura = _cfg.COD_NOMENCLATURA_CASILLERO!;
+            }
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialUnidadesComercialesLockerDialog), nameof(Cargar)); _error = "No se pudo cargar el locker."; }
+        finally { _cargando = false; }
+    }
+
+    private async Task Generar()
+    {
+        _error = null;
+        if (_filas is null or < 1 || _columnas is null or < 1) { _error = "Indica el número de filas y de columnas."; return; }
+        if (_casilleros.Count > 0)
+        {
+            var ok = await DialogService.ShowMessageBox("Volver a generar", "Se regeneran las sub unidades (conservan su estado; la descripción vuelve a la generada). ¿Continuar?", yesText: "Reemplazar", cancelText: "Cancelar");
+            if (ok != true) return;
+        }
+        _guardando = true;
+        var resp = await Http.PutAsJsonAsync(ApiRoutes.Comercial.UnidadesComercialesCasillerosGenerar,
+            new ComercialLockerGenerar { NUM_UNIDAD_COMERCIAL = NumUnidad, NUM_FILAS = _filas.Value, NUM_COLUMNAS = _columnas.Value, COD_NOMENCLATURA_CASILLERO = _nomenclatura, VAL_ALTO_CENTIMETROS = _alto, NUM_LONGITUD_ANCHO = _ancho, NUM_LONGITUD_LARGO = _prof });
+        _guardando = false;
+        if (resp.IsSuccessStatusCode) { Snackbar.Add("Casilleros generados.", Severity.Success); await Cargar(); }
+        else _error = await MensajeAsync(resp);
+    }
+
+    private async Task Quitar()
+    {
+        var ok = await DialogService.ShowMessageBox("Quitar casilleros", "Se borran todos los casilleros de este locker. ¿Continuar?", yesText: "Quitar", cancelText: "Cancelar");
+        if (ok != true) return;
+        _guardando = true;
+        var resp = await Http.DeleteAsync(ApiRoutes.Comercial.UnidadesComercialesCasilleros(NumUnidad));
+        _guardando = false;
+        if (resp.IsSuccessStatusCode) { Snackbar.Add("Casilleros eliminados.", Severity.Success); _filas = _columnas = _alto = _ancho = _prof = null; await Cargar(); }
+        else _error = await MensajeAsync(resp);
+    }
+
+    private static async Task<string> MensajeAsync(HttpResponseMessage resp)
+    {
+        try
+        {
+            var r = await resp.Content.ReadFromJsonAsync<ApiResponse<object>>();
+            return string.IsNullOrWhiteSpace(r?.Message) ? $"Error {(int)resp.StatusCode}" : r!.Message!;
+        }
+        catch { return $"Error {(int)resp.StatusCode}"; }
+    }
+}

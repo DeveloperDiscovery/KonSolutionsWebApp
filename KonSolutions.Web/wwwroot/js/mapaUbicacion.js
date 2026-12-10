@@ -90,3 +90,14 @@ window.mapaUbicacion = {
         }
     }
 };
+// Distancia por carretera entre dos puntos (OSRM publico, sin API key). Devuelve km, o null si no hay conexion / ruta.
+window.mapaUbicacion.rutaKm = async function (lat1, lon1, lat2, lon2) {
+    try {
+        const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000);
+        const r = await fetch('https://router.project-osrm.org/route/v1/driving/' + lon1 + ',' + lat1 + ';' + lon2 + ',' + lat2 + '?overview=false', { signal: ctl.signal });
+        clearTimeout(t);
+        if (!r.ok) return null;
+        const j = await r.json();
+        return (j && j.routes && j.routes.length) ? Math.round(j.routes[0].distance / 10) / 100 : null;
+    } catch (e) { return null; }
+};

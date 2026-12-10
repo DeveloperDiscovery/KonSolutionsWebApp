@@ -8,6 +8,8 @@ public class EntidadesUnidadesComerciales
     public byte? COD_UNIDAD_COMERCIAL { get; set; }
     public string? DES_UNIDAD_COMERCIAL { get; set; }
     public string? COD_PAIS { get; set; }
+    /// <summary>Solo lectura: el nombre del país, que ahora trae el SP (script 381).</summary>
+    public string? DES_PAIS { get; set; }
     public string? DES_DIRECCION { get; set; }
     public int? COD_TIPO_ESTADO { get; set; }
     public int? COD_ESTADO { get; set; }

@@ -225,7 +225,7 @@ public class MenuService
             await _localStorage.RemoveItemAsync($"botonesTreeview_{codRolUsuario}");
             await _localStorage.RemoveItemAsync($"botonesTreeview_{codRolUsuario}_ts");
         }
-        catch { }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
         await CargarBotonesAsync();
     }
 
@@ -241,7 +241,7 @@ public class MenuService
             await _localStorage.RemoveItemAsync($"botonesTreeview_{_rolActivo}");
             await _localStorage.RemoveItemAsync($"botonesTreeview_{_rolActivo}_ts");
         }
-        catch { }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
         await CargarBotonesAsync();
     }
 
@@ -266,7 +266,7 @@ public class MenuService
             cached = await _localStorage.GetItemAsync<TreeviewResult>(cacheKey);
             cacheVencida = !ts.HasValue || DateTime.Now - ts.Value >= _cacheTtl;
         }
-        catch { }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
 
         // ── Stale-while-revalidate ──────────────────────────────────────────
         // Si hay datos en caché (aunque estén vencidos), úsalos YA para que el
@@ -335,7 +335,7 @@ public class MenuService
             // menú abiertas para que repinten el candado de "exige contraseña" si corresponde.
             IconosActualizados?.Invoke();
         }
-        catch { /* si falla la fusión, el menú igual carga sin el gate de contraseña */ }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); /* si falla la fusión, el menú igual carga sin el gate de contraseña */ }
     }
 
     private async Task FetchBotonesAsync(string cacheKey, string tsKey)
@@ -408,7 +408,7 @@ public class MenuService
                 await _localStorage.SetItemAsync(cacheKey, paraCache);
                 await _localStorage.SetItemAsync(tsKey, DateTime.Now);
             }
-            catch { }
+            catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
 
             // Este método acaba de dejar TODOS los íconos en null (ver arriba: el TREEVIEW ya
             // no los trae). Si en esta sesión ya se habían pedido alguna vez, hay que volver a
@@ -578,7 +578,7 @@ public class MenuService
             await _localStorage.RemoveItemAsync($"botonesTreeview_{_rolActivo}");
             await _localStorage.RemoveItemAsync($"botonesTreeview_{_rolActivo}_ts");
         }
-        catch { }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
     }
 
     /// <summary>

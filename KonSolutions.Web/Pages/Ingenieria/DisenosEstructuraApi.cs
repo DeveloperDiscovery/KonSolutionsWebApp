@@ -26,7 +26,7 @@ public static class DisenosEstructuraApi
     private static async Task<(bool, string, T?)> LeerAsync<T>(HttpResponseMessage resp)
     {
         ApiResponse<T>? body = null;
-        try { body = await resp.Content.ReadFromJsonAsync<ApiResponse<T>>(); } catch { }
+        try { body = await resp.Content.ReadFromJsonAsync<ApiResponse<T>>(); } catch (Exception exIgn) { KONSolutions.Web.Services.Seguro.Ignorar(exIgn); }
         if (!resp.IsSuccessStatusCode || body is null || !body.Success)
             return (false, string.IsNullOrWhiteSpace(body?.Message) ? $"Error {(int)resp.StatusCode}" : body!.Message, default);
         return (true, body.Message ?? "", body.Data);

@@ -1,0 +1,203 @@
+@page "/finanzas/tipos-conceptos-financieros"
+@attribute [Authorize]
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Finanzas
+@using System.Net.Http.Json
+@inject CatalogoService<TipoConceptoFinanciero, TipoConceptoFinancieroDto> TipoService
+@inject HttpClient Http
+@inject ConfigService ConfigSvc
+@inject IDialogService DialogService
+@inject AccessLogService AccessLog
+@inject ErrorLogService ErrorLog
+@inject ControlCambiosClientService Cambios
+@inject ShortcutService ShortcutSvc
+@inject MenuService MenuSvc
+@implements IDisposable
+
+<PageTitle>Tipos de Conceptos Financieros · @ConfigSvc.Current.NombreApp</PageTitle>
+
+@* Tipos de conceptos financieros (padre) y sus conceptos (hijo), como Tipos de Estados y Estados. El tipo que la Configuración general asocia a la rendición de cuentas da los conceptos de sus comprobantes. *@
+<div class="d-flex align-center gap-3 mb-4 grid-header-compacto">
+    <div class="grid-header-titulo">
+        <TituloPagina Fallback="Tipos de Conceptos Financieros" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        <MudText Class="mono" Style="opacity:.5;font-size:.82rem;color:var(--subtitulo-color,#6b6358);">Schema FINANZAS · @_tipos.Count tipos</MudText>
+    </div>
+    <BarraBusqueda @bind-Value="_busca" OnSearch="HandleSearch" Placeholder="Buscar tipo de concepto..." DebounceInterval="450" MaxWidth="719px" Class="grid-header-search" />
+    <GridClearFiltersButton OnClear="@(() => _gridTipos?.LimpiarFiltros() ?? Task.CompletedTask)" HasFilters="_hayFiltrosTipo" />
+    <div class="grid-header-divider"></div>
+    <div class="d-flex gap-2">
+        <GridRefreshButton OnRefresh="LoadTipos" />
+        <AccionesBotones CodAplicacion="@_codApTipo" CodOpcionAplicacion="@_codOpTipo" Zona="@AccionesBotones.ZonaBotones.Header" OnAccion="OnAccionHeader" />
+    </div>
+</div>
+
+<MudGrid Spacing="2">
+    <MudItem xs="12" md="5">
+        <MudPaper Elevation="0" Style="border:1px solid var(--line);">
+            <GridTabla @ref="_gridTipos" T="TipoConceptoFinanciero" Items="_tipos" Columnas="_columnasTipo" Clave="tipos-conceptos-financieros" AltoPorDefecto="320"
+                       RowsPerPage="@ConfigSvc.Current.FilasPorPaginaPadre" TextoVacio="Sin tipos de conceptos financieros."
+                       RowClick="@(a => SelectTipo(a.Item))" RowClassFunc="@FilaSeleccionada"
+                       OnCambioFiltros="@(h => { _hayFiltrosTipo = h; StateHasChanged(); })">
+                <Acciones Context="tipo">
+                    <AccionesBotones CodAplicacion="@_codApTipo" CodOpcionAplicacion="@_codOpTipo" Zona="@AccionesBotones.ZonaBotones.Grilla" OnAccion="@(b => OnAccionGrillaTipo(tipo, b))" />
+                </Acciones>
+            </GridTabla>
+        </MudPaper>
+    </MudItem>
+    <MudItem xs="12" md="7">
+        <MudPaper Elevation="0" Style="border:1px solid var(--line);">
+            <div class="d-flex align-center justify-space-between pa-3" style="border-bottom:1px solid var(--line);">
+                <div>
+                    <MudText Typo="Typo.h6">Conceptos financieros</MudText>
+                    <MudText Class="mono" Style="opacity:.5;font-size:.78rem;color:var(--subtitulo-color,#6b6358);">
+                        @if (_tipoSel is not null) { <text>Tipo: @_tipoSel.DES_TIPO_CONCEPTO_FINANCIERO · @_conceptos.Count conceptos</text> }
+                        else { <text>Selecciona un tipo arriba</text> }
+                    </MudText>
+                </div>
+                <div class="d-flex gap-2">
+                    <GridRefreshButton OnRefresh="LoadConceptos" />
+                    <GridClearFiltersButton OnClear="@(() => _gridConceptos?.LimpiarFiltros() ?? Task.CompletedTask)" HasFilters="_hayFiltrosConcepto" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" Disabled="_tipoSel is null" OnClick="@(() => OpenConcepto(null))" Size="Size.Small" data-accion="nuevo-concepto">Nuevo concepto</MudButton>
+                </div>
+            </div>
+            @if (_tipoSel is null)
+            {
+                <MudText Class="pa-6 mono" Style="opacity:.4;">Selecciona un tipo de concepto financiero para ver sus conceptos.</MudText>
+            }
+            else
+            {
+                <GridTabla @ref="_gridConceptos" T="ConceptoFinanciero" Items="_conceptos" Columnas="_columnasConcepto" Clave="conceptos-financieros" AltoPorDefecto="320"
+                           RowsPerPage="@ConfigSvc.Current.FilasPorPaginaHijo" TextoVacio="Este tipo no tiene conceptos aún."
+                           OnCambioFiltros="@(h => { _hayFiltrosConcepto = h; StateHasChanged(); })">
+                    <Acciones Context="concepto">
+                        <AccionesBotones CodAplicacion="@_codApConcepto" CodOpcionAplicacion="@_codOpConcepto" Zona="@AccionesBotones.ZonaBotones.Grilla" OnAccion="@(b => OnAccionGrillaConcepto(concepto, b))"
+                                         CodTipoEstado="@concepto.COD_TIPO_ESTADO" CodEstadoActual="@concepto.COD_ESTADO" />
+                    </Acciones>
+                </GridTabla>
+            }
+        </MudPaper>
+    </MudItem>
+</MudGrid>
+
+@code {
+    [Parameter] public string CodAplicacion { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+
+    private string _codApTipo = "", _codOpTipo = "", _codApConcepto = "", _codOpConcepto = "";
+    private List<TipoConceptoFinanciero> _tipos = new(); private List<ConceptoFinanciero> _conceptos = new();
+    private TipoConceptoFinanciero? _tipoSel;
+    private string _busca = "";
+    private GridTabla<TipoConceptoFinanciero>? _gridTipos; private GridTabla<ConceptoFinanciero>? _gridConceptos;
+    private bool _hayFiltrosTipo, _hayFiltrosConcepto;
+
+    private IReadOnlyList<GridColumna<TipoConceptoFinanciero>>? _columnasTipoCache;
+    private IReadOnlyList<GridColumna<TipoConceptoFinanciero>> _columnasTipo => _columnasTipoCache ??= new List<GridColumna<TipoConceptoFinanciero>>
+    {
+        new() { Campo = "COD_TIPO_CONCEPTO_FINANCIERO", Texto = x => x.COD_TIPO_CONCEPTO_FINANCIERO, Celda = c => @<text><span class="mono">@c.COD_TIPO_CONCEPTO_FINANCIERO</span></text> },
+        new() { Campo = "DES_TIPO_CONCEPTO_FINANCIERO", Texto = x => x.DES_TIPO_CONCEPTO_FINANCIERO },
+        new() { Titulo = "Conceptos", Texto = x => x.CONCEPTOS.ToString(), Orden = x => x.CONCEPTOS, Alineacion = GridAlineacion.Derecha },
+    };
+    private IReadOnlyList<GridColumna<ConceptoFinanciero>>? _columnasConceptoCache;
+    private IReadOnlyList<GridColumna<ConceptoFinanciero>> _columnasConcepto => _columnasConceptoCache ??= new List<GridColumna<ConceptoFinanciero>>
+    {
+        new() { Campo = "COD_CONCEPTO_FINANCIERO", Texto = x => x.COD_CONCEPTO_FINANCIERO, Celda = c => @<text><span class="mono">@c.COD_CONCEPTO_FINANCIERO</span></text> },
+        new() { Campo = "DES_CONCEPTO_FINANCIERO", Texto = x => x.DES_CONCEPTO_FINANCIERO },
+        new() { Titulo = "Operación", Texto = x => string.IsNullOrEmpty(x.COD_CLASE_OPERACION) ? "" : $"{x.COD_CLASE_OPERACION} / {x.COD_TIPO_OPERACION}" + (string.IsNullOrEmpty(x.DES_TIPO_OPERACION) ? "" : " - " + x.DES_TIPO_OPERACION) },
+        new() { Campo = "COD_CUENTA_CONTABLE", Texto = x => x.COD_CUENTA_CONTABLE },
+        new() { Campo = "COD_CENTRO_COSTO", Texto = x => x.COD_CENTRO_COSTO },
+        new() { Titulo = "Estado", Texto = x => x.DES_ESTADO, Celda = c => @<text><EstadoChip Estado="@c.DES_ESTADO" BackColor="@c.DES_BACKCOLOR" ForeColor="@c.DES_FORECOLOR" /></text> },
+    };
+
+    private string FilaSeleccionada(TipoConceptoFinanciero t, int _) => _tipoSel is not null && t.COD_TIPO_CONCEPTO_FINANCIERO == _tipoSel.COD_TIPO_CONCEPTO_FINANCIERO ? "fila-seleccionada" : "";
+
+    private (string App, string Opcion) ResolverCod(string formulario)
+    {
+        var r = MenuSvc.BuscarCodigosPorFormulario(formulario);
+        return r is null ? (CodAplicacion, CodOpcionAplicacion) : (r.Value.CodAplicacion, r.Value.CodOpcionAplicacion);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        (_codApTipo, _codOpTipo) = ResolverCod("Finanzas/TiposConceptosFinancieros.razor");
+        (_codApConcepto, _codOpConcepto) = ResolverCod("Finanzas/ConceptosFinancieros.razor");
+        await AccessLog.LogNavegacionAsync("FINANZAS", "TiposConceptosFinancieros");
+        await LoadTipos();
+        Cambios.Suscribir("FINANZAS.TIPOS_CONCEPTOS_FINANCIEROS", RefrescarPorCambio);
+        ShortcutSvc.NuevoRequested += OnAtajoNuevo;
+    }
+
+    private async void OnAtajoNuevo() => await InvokeAsync(() => OpenTipo(null));
+
+    private async Task LoadTipos()
+    {
+        _tipos = await TipoService.GetAllAsync();
+        if (_tipoSel is not null) _tipoSel = _tipos.FirstOrDefault(t => t.COD_TIPO_CONCEPTO_FINANCIERO == _tipoSel.COD_TIPO_CONCEPTO_FINANCIERO);
+        if (_tipoSel is null && _tipos.Count > 0) _tipoSel = _tipos[0];
+        await LoadConceptos();
+    }
+
+    private async Task HandleSearch()
+    {
+        _tipos = string.IsNullOrWhiteSpace(_busca) ? await TipoService.GetAllAsync() : await TipoService.SearchAsync(_busca);
+    }
+
+    private async Task SelectTipo(TipoConceptoFinanciero t) { _tipoSel = t; await LoadConceptos(); }
+
+    private async Task LoadConceptos()
+    {
+        if (_tipoSel is null) { _conceptos = new(); return; }
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<ConceptoFinanciero>>>($"{ApiRoutes.Finanzas.ConceptosFinancieros}/tipo/{Uri.EscapeDataString(_tipoSel.COD_TIPO_CONCEPTO_FINANCIERO)}");
+            _conceptos = r?.Data ?? new();
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(TiposConceptosFinancieros), nameof(LoadConceptos)); _conceptos = new(); }
+    }
+
+    private Task OnAccionHeader(BotonTreeviewItem b) => b.FLG_ACCION_POST == true ? OpenTipo(null) : Task.CompletedTask;
+
+    // Del más específico al más genérico: Modificar suele traer GET y PUT, Eliminar GET y DELETE.
+    private Task OnAccionGrillaTipo(TipoConceptoFinanciero t, BotonTreeviewItem b)
+    {
+        if (b.FLG_ACCION_DELETE == true) return AbrirTipo(t, CrudModo.Delete, $"Eliminar · {t.DES_TIPO_CONCEPTO_FINANCIERO}");
+        if (b.FLG_ACCION_PUT == true) return OpenTipo(t);
+        if (b.FLG_ACCION_GET == true) return AbrirTipo(t, CrudModo.Read, $"Consultar · {t.DES_TIPO_CONCEPTO_FINANCIERO}");
+        return Task.CompletedTask;
+    }
+    private Task OnAccionGrillaConcepto(ConceptoFinanciero c, BotonTreeviewItem b)
+    {
+        if (b.FLG_ACCION_DELETE == true) return AbrirConcepto(c, CrudModo.Delete, $"Eliminar · {c.DES_CONCEPTO_FINANCIERO}");
+        if (b.FLG_ACCION_PUT == true) return OpenConcepto(c);
+        if (b.FLG_ACCION_GET == true) return AbrirConcepto(c, CrudModo.Read, $"Consultar · {c.DES_CONCEPTO_FINANCIERO}");
+        return Task.CompletedTask;
+    }
+
+    private async Task AbrirTipo(TipoConceptoFinanciero? t, CrudModo modo, string titulo)
+    {
+        var dlg = await DialogService.ShowAsync<TipoConceptoFinancieroDialog>(titulo,
+            new DialogParameters { ["Item"] = t, ["Modo"] = modo, ["CodAplicacion"] = _codApTipo, ["CodOpcionAplicacion"] = _codOpTipo },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        var r = await dlg.Result;
+        if (modo != CrudModo.Read && r is not null && !r.Canceled) { if (modo == CrudModo.Delete && _tipoSel == t) _tipoSel = null; await LoadTipos(); }
+    }
+    private Task OpenTipo(TipoConceptoFinanciero? t) => AbrirTipo(t, t is null ? CrudModo.Create : CrudModo.Update, t is null ? "Nuevo tipo de concepto financiero" : $"Editar · {t.DES_TIPO_CONCEPTO_FINANCIERO}");
+
+    private async Task AbrirConcepto(ConceptoFinanciero? c, CrudModo modo, string titulo)
+    {
+        if (_tipoSel is null) return;
+        var dlg = await DialogService.ShowAsync<ConceptoFinancieroDialog>(titulo,
+            new DialogParameters { ["Item"] = c, ["Modo"] = modo, ["CodTipoConceptoFinanciero"] = _tipoSel.COD_TIPO_CONCEPTO_FINANCIERO, ["CodAplicacion"] = _codApConcepto, ["CodOpcionAplicacion"] = _codOpConcepto },
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        var r = await dlg.Result;
+        if (modo != CrudModo.Read && r is not null && !r.Canceled) { await LoadTipos(); }
+    }
+    private Task OpenConcepto(ConceptoFinanciero? c) => AbrirConcepto(c, c is null ? CrudModo.Create : CrudModo.Update, c is null ? "Nuevo concepto financiero" : $"Editar · {c.DES_CONCEPTO_FINANCIERO}");
+
+    private async Task RefrescarPorCambio() => await InvokeAsync(async () => { await LoadTipos(); StateHasChanged(); });
+
+    public void Dispose()
+    {
+        Cambios.Desuscribir("FINANZAS.TIPOS_CONCEPTOS_FINANCIEROS", RefrescarPorCambio);
+        ShortcutSvc.NuevoRequested -= OnAtajoNuevo;
+    }
+}

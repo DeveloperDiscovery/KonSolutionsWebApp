@@ -1,0 +1,123 @@
+@page "/comercial/pos-formas-pago-cuentas"
+@attribute [Authorize]
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Comercial
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ConfigService ConfigSvc
+
+@*
+    Cuentas por forma de pago: a que cuenta bancaria va cada forma de pago (Yape, Plin, tarjeta...) en cada sucursal. Es la cuenta de Caja y Bancos donde el POS registra el cobro.
+    Una forma de pago de entidad (banco, billetera) sin cuenta en la sucursal no se puede cobrar. Se edita en pantalla y se guarda junto con Guardar.
+*@
+<PageTitle>Cuentas por forma de pago · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<style>
+    .fpc-tabla { border-collapse:collapse; width:100%; font-size:.85rem; }
+    .fpc-tabla th, .fpc-tabla td { border-bottom:1px solid var(--line); padding:4px 8px; text-align:left; }
+    .fpc-tabla th { background:var(--grilla-cab-fondo,#16405f); color:var(--grilla-cab-texto,#fff); font-weight:600; }
+    .fpc-tabla select { width:100%; font-size:.85rem; padding:4px 6px; border:1px solid var(--line); border-radius:3px; background:var(--paper); color:inherit; }
+</style>
+
+<div class="d-flex align-center gap-3 mb-3 flex-wrap">
+    <MudText Typo="Typo.h5">Cuentas por forma de pago</MudText>
+    <MudText Typo="Typo.body2" Style="opacity:.7;" data-cambios="1">@(_sucio ? "Hay cambios sin guardar" : "Sin cambios")</MudText>
+    <MudSpacer />
+    <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Undo" Disabled="@(!_sucio || _guardando)" OnClick="CargarAsync" data-accion="descartar">Descartar</MudButton>
+    <MudButton Variant="Variant.Filled" Style="@EstilosBoton.Confirmar" StartIcon="@Icons.Material.Filled.Save" Disabled="@(!_sucio || _guardando)" OnClick="GuardarAsync" data-accion="guardar">Guardar</MudButton>
+</div>
+@if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2" data-error="fpc">@_error</MudAlert> }
+@if (_cargando) { <MudProgressLinear Indeterminate="true" /> }
+else
+{
+    <div style="overflow-x:auto;">
+    <table class="fpc-tabla" data-tabla="formas-cuentas">
+        <thead><tr><th style="width:24%;">Sucursal</th><th style="width:22%;">Forma de pago</th><th>Cuenta bancaria</th><th style="width:50px;"></th></tr></thead>
+        <tbody>
+            @foreach (var f in _filas)
+            {
+                var fila = f;
+                <tr data-fila="@(_filas.IndexOf(fila))">
+                    <td><select data-campo="sucursal" value="@(fila.COD_SUCURSAL?.Trim() ?? "")" @onchange="@(e => { fila.COD_SUCURSAL = e.Value?.ToString() ?? ""; _sucio = true; })">
+                        <option value="">Elige…</option>
+                        @foreach (var s in _sucursales) { <option value="@s.Id.Trim()">@s.Texto</option> }
+                    </select></td>
+                    <td><select data-campo="forma" value="@(fila.COD_FORMA_PAGO > 0 ? fila.COD_FORMA_PAGO.ToString() : "")" @onchange="@(e => { fila.COD_FORMA_PAGO = short.TryParse(e.Value?.ToString(), out var n) ? n : (short)0; _sucio = true; })">
+                        <option value="">Elige…</option>
+                        @foreach (var p in _formas) { <option value="@p.Id.Trim()">@p.Texto</option> }
+                    </select></td>
+                    <td><select data-campo="cuenta" value="@Clave(fila.COD_BANCO, fila.NUM_CUENTA_BANCARIA)" @onchange="@(e => ElegirCuenta(fila, e.Value?.ToString()))">
+                        <option value="">Elige…</option>
+                        @foreach (var c in _cuentas) { <option value="@Clave(c.COD_BANCO, c.NUM_CUENTA_BANCARIA)">@(c.DES_BANCO ?? c.COD_BANCO) · @c.NUM_CUENTA_BANCARIA@(string.IsNullOrWhiteSpace(c.COD_MONEDA) ? "" : " (" + c.COD_MONEDA.Trim() + ")")</option> }
+                    </select></td>
+                    <td><MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => Quitar(fila))" data-accion="quitar" /></td>
+                </tr>
+            }
+            @if (_filas.Count == 0) { <tr><td colspan="4" style="opacity:.6;">Sin cuentas: las formas de pago de entidad (banco, billetera) no se pueden cobrar hasta asignarles una cuenta en la sucursal.</td></tr> }
+        </tbody>
+    </table>
+    </div>
+    <MudButton Variant="Variant.Outlined" Size="Size.Small" Style="@EstilosBoton.Contorno" Class="mt-2" StartIcon="@Icons.Material.Filled.Add" OnClick="Agregar" data-accion="agregar">Agregar fila</MudButton>
+}
+
+@code {
+    [Parameter] public string CodAplicacion { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+    private List<PosFormaCuenta> _filas = new();
+    private List<ComboboxItem> _sucursales = new(), _formas = new();
+    private List<PosFormaCuentaCuenta> _cuentas = new();
+    private bool _cargando = true, _sucio, _guardando;
+    private string? _error;
+
+    private static string Clave(string? banco, string? cuenta) => string.IsNullOrWhiteSpace(cuenta) ? "" : $"{banco?.Trim()}|{cuenta.Trim()}";
+
+    protected override async Task OnInitializedAsync()
+    {
+        _sucursales = await Http.SafeGetAsync<List<ComboboxItem>>(ApiRoutes.Estandar.SucursalesCombobox) ?? new();
+        _formas = await Http.SafeGetAsync<List<ComboboxItem>>(ApiRoutes.Comercial.FormasPagoCombobox) ?? new();
+        _cuentas = await Http.SafeGetAsync<List<PosFormaCuentaCuenta>>($"{ApiRoutes.Comercial.Pos}/formas-cuentas/cuentas") ?? new();
+        await CargarAsync();
+    }
+
+    private async Task CargarAsync()
+    {
+        _cargando = true; _error = null;
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<PosFormaCuenta>>>($"{ApiRoutes.Comercial.Pos}/formas-cuentas");
+            if (r is null || !r.Success || r.Data is null) { _error = r?.Message ?? "No se pudo cargar la configuración."; return; }
+            _filas = r.Data; foreach (var f in _filas) { f.COD_SUCURSAL = f.COD_SUCURSAL?.Trim() ?? ""; f.COD_BANCO = f.COD_BANCO?.Trim() ?? ""; f.NUM_CUENTA_BANCARIA = f.NUM_CUENTA_BANCARIA?.Trim() ?? ""; }
+            _sucio = false;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _cargando = false; }
+    }
+
+    private void Agregar() { _filas.Add(new PosFormaCuenta()); _sucio = true; }
+    private void Quitar(PosFormaCuenta f) { _filas.Remove(f); _sucio = true; }
+    private void ElegirCuenta(PosFormaCuenta f, string? clave)
+    {
+        var c = _cuentas.FirstOrDefault(x => Clave(x.COD_BANCO, x.NUM_CUENTA_BANCARIA) == clave);
+        f.COD_BANCO = c?.COD_BANCO.Trim() ?? ""; f.NUM_CUENTA_BANCARIA = c?.NUM_CUENTA_BANCARIA.Trim() ?? ""; _sucio = true;
+    }
+
+    private async Task GuardarAsync()
+    {
+        _error = null;
+        if (_filas.Any(f => string.IsNullOrWhiteSpace(f.COD_SUCURSAL) || f.COD_FORMA_PAGO <= 0 || string.IsNullOrWhiteSpace(f.NUM_CUENTA_BANCARIA))) { _error = "Cada fila necesita sucursal, forma de pago y cuenta bancaria."; return; }
+        if (_filas.GroupBy(f => (f.COD_SUCURSAL, f.COD_FORMA_PAGO)).Any(g => g.Count() > 1)) { _error = "Hay una forma de pago repetida en la misma sucursal."; return; }
+        _guardando = true;
+        try
+        {
+            var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/formas-cuentas", _filas);
+            ApiResponse<int>? body = null;
+            try { body = await resp.Content.ReadFromJsonAsync<ApiResponse<int>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+            if (!resp.IsSuccessStatusCode || body is null || !body.Success) { _error = body?.Message ?? $"No se pudo guardar ({(int)resp.StatusCode})."; return; }
+            Snackbar.Add($"Guardado: {body.Data} cuenta(s) por forma de pago.", Severity.Success);
+            await CargarAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _guardando = false; }
+    }
+}

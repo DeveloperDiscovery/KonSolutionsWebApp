@@ -1,0 +1,252 @@
+@* MatrizProductosNivel.razor
+   Una pestana de la matriz de productos (grupos, familias o sub familias). FILAS = el nivel y COLUMNAS = sus campos; "Transponer" las intercambia.
+   El guardado es a eleccion: los cambios quedan marcados y solo se escriben al pulsar Guardar (o se descartan). Los campos logicos sin marcar se guardan como FALSE.
+   Los campos de lista se muestran como texto y abren su lista al hacer clic en la celda (la lista de unidades en 523 sub familias seria muy pesada si estuviera abierta en cada celda). *@
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Estandar
+@using System.Net.Http.Json
+@using EstandarRoute = KONSolutions.Web.Services.ApiRoutes.Estandar
+@inject ErrorLogService ErrorLog
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+
+<div data-matriz-productos="@Nivel">
+    <div class="d-flex align-center gap-3 mb-2 flex-wrap">
+        <MudText Typo="Typo.body2" Style="opacity:.75;">
+            @MatrizProductosReglas.Titulo(Nivel) ·
+            @(_transpuesta ? "campos en columnas" : "campos en filas") ·
+            <span class="mono" data-total>@_filas.Count registro(s)</span> ·
+            <span class="mono" data-cambios>@_cambios.Count cambio(s) sin guardar</span>
+        </MudText>
+        <MudTextField T="string" @bind-Value="_filtro" Immediate="true" Placeholder="Filtrar..." Variant="Variant.Outlined" Margin="Margin.Dense"
+                      Style="max-width:260px;" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" data-filtro="true" />
+        @if (Nivel != MatrizProductosReglas.Grupos)
+        {
+            <select class="mtx-filtro-sel" data-filtro-grupo="true" title="Filtrar por grupo" @onchange="@(e => { _grupo = e.Value?.ToString() ?? ""; _familia = ""; })">
+                <option value="" selected="@(_grupo == "")">Todos los grupos</option>
+                @foreach (var g in Grupos) { <option value="@g.cod" selected="@(_grupo == g.cod)">@g.cod.Trim() - @g.des</option> }
+            </select>
+        }
+        @if (Nivel == MatrizProductosReglas.SubFamilias)
+        {
+            <select class="mtx-filtro-sel" data-filtro-familia="true" title="Filtrar por familia" @onchange="@(e => _familia = e.Value?.ToString() ?? "")">
+                <option value="" selected="@(_familia == "")">Todas las familias</option>
+                @foreach (var f in FamiliasDelGrupo) { <option value="@f.cod" selected="@(_familia == f.cod)">@f.cod.Trim() - @f.des</option> }
+            </select>
+        }
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.SwapHoriz" data-transponer="true"
+                   OnClick="@(() => { _transpuesta = !_transpuesta; _editando = null; })">Transponer</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.Save" data-guardar="true"
+                   Disabled="@(_cambios.Count == 0 || _guardando)" OnClick="GuardarAsync">Guardar</MudButton>
+        <MudButton Variant="Variant.Text" Size="Size.Small" StartIcon="@Icons.Material.Filled.Undo" data-descartar="true"
+                   Disabled="@(_cambios.Count == 0 || _guardando)" OnClick="Descartar">Descartar</MudButton>
+    </div>
+
+    @if (_cargando)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    }
+    else if (!string.IsNullOrEmpty(_error))
+    {
+        <MudAlert Severity="Severity.Error" Dense="true">@_error</MudAlert>
+    }
+    else
+    {
+        <div class="mtx-grid" data-resizable-grid="@("matriz-productos-" + Nivel.ToLowerInvariant())">
+        <div class="mtx-wrap" data-transpuesta="@(_transpuesta ? "si" : "no")">
+            <table class="mtx">
+                <thead>
+                    <tr>
+                        <th class="mtx-fila">@(_transpuesta ? "Campo" : MatrizProductosReglas.Titulo(Nivel))</th>
+                        @if (_transpuesta)
+                        {
+                            @foreach (var f in Visibles)
+                            {
+                                var k = MatrizProductosReglas.Clave(Nivel, f);
+                                <th class="@(_cambios.Contains(k) ? "mtx-cambio" : "")" title="@Descripcion(f)">@MatrizProductosReglas.Etiqueta(Nivel, f)<span class="mtx-des">@f.DES_NIVEL</span></th>
+                            }
+                        }
+                        else
+                        {
+                            @foreach (var c in _campos)
+                            {
+                                <th title="@c.Titulo">@c.Titulo</th>
+                            }
+                        }
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (_transpuesta)
+                    {
+                        @foreach (var c in _campos)
+                        {
+                            <tr data-campo="@c.Clave">
+                                <th class="mtx-fila">@c.Titulo</th>
+                                @foreach (var f in Visibles)
+                                {
+                                    @Celda(f, c)
+                                }
+                            </tr>
+                        }
+                    }
+                    else
+                    {
+                        @foreach (var f in Visibles)
+                        {
+                            var k = MatrizProductosReglas.Clave(Nivel, f);
+                            <tr data-fila="@k">
+                                <th class="mtx-fila @(_cambios.Contains(k) ? "mtx-cambio" : "")" title="@Descripcion(f)"><span class="mono">@MatrizProductosReglas.Etiqueta(Nivel, f)</span> <span class="mtx-n">@f.DES_NIVEL</span></th>
+                                @foreach (var c in _campos)
+                                {
+                                    @Celda(f, c)
+                                }
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public string Nivel { get; set; } = MatrizProductosReglas.Grupos;
+    [Parameter] public MatrizProductosListas Listas { get; set; } = new();
+
+    private IReadOnlyList<MatrizProductosCampo> _campos = Array.Empty<MatrizProductosCampo>();
+    private List<MatrizProductoFila> _filas = new();
+    private Dictionary<string, MatrizProductoFila> _originales = new();
+    private HashSet<string> _cambios = new();
+    private bool _cargando = true, _guardando, _transpuesta;
+    private string? _error, _filtro;
+    private (string fila, string campo)? _editando;
+
+    private string _grupo = "", _familia = "";
+    private IEnumerable<(string cod, string des)> Grupos => _filas.GroupBy(f => f.COD_GRUPO_PRODUCTO).Select(g => (g.Key, g.First().DES_GRUPO_PRODUCTO ?? "")).OrderBy(g => g.Key);
+    private IEnumerable<(string cod, string des)> FamiliasDelGrupo => _filas.Where(f => _grupo == "" || f.COD_GRUPO_PRODUCTO == _grupo)
+        .GroupBy(f => f.COD_GRUPO_PRODUCTO + "|" + f.COD_FAMILIA_PRODUCTO).Select(g => (g.Key, g.First().DES_FAMILIA_PRODUCTO ?? "")).OrderBy(g => g.Key);
+
+    private IEnumerable<MatrizProductoFila> Visibles
+    {
+        get
+        {
+            var baseFilas = _filas.Where(f => (_grupo == "" || f.COD_GRUPO_PRODUCTO == _grupo) && (_familia == "" || f.COD_GRUPO_PRODUCTO + "|" + f.COD_FAMILIA_PRODUCTO == _familia));
+            if (string.IsNullOrWhiteSpace(_filtro)) return baseFilas;
+            var t = _filtro.Trim();
+            return baseFilas.Where(f => (MatrizProductosReglas.Etiqueta(Nivel, f) + " " + f.DES_NIVEL + " " + f.DES_GRUPO_PRODUCTO + " " + f.DES_FAMILIA_PRODUCTO).Contains(t, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    private string Descripcion(MatrizProductoFila f) => string.Join(" › ", new[] { f.DES_GRUPO_PRODUCTO, f.DES_FAMILIA_PRODUCTO, Nivel == MatrizProductosReglas.SubFamilias ? f.DES_NIVEL : null }.Where(s => !string.IsNullOrWhiteSpace(s)));
+
+    protected override async Task OnInitializedAsync()
+    {
+        _campos = MatrizProductosReglas.Campos(Nivel);
+        await CargarAsync();
+    }
+
+    private async Task CargarAsync()
+    {
+        _cargando = true; _error = null;
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<MatrizProductoFila>>>($"{EstandarRoute.MatrizProductos}/{Nivel}");
+            if (r is null || !r.Success || r.Data is null) { _error = r?.Message ?? "No se pudo cargar la matriz."; return; }
+            _filas = r.Data;
+            _originales = _filas.ToDictionary(f => MatrizProductosReglas.Clave(Nivel, f), MatrizProductosReglas.Copia);
+            _cambios.Clear(); _editando = null;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _cargando = false; }
+    }
+
+    private void Marcar(MatrizProductoFila f)
+    {
+        var k = MatrizProductosReglas.Clave(Nivel, f);
+        if (_originales.TryGetValue(k, out var o) && MatrizProductosReglas.Cambio(Nivel, f, o)) _cambios.Add(k); else _cambios.Remove(k);
+    }
+
+    private void CambiarBool(MatrizProductoFila f, MatrizProductosCampo c, bool v) { MatrizProductosReglas.SetBool(Nivel, f, c.Clave, v); Marcar(f); }
+    private void CambiarTexto(MatrizProductoFila f, MatrizProductosCampo c, string? v) { MatrizProductosReglas.SetTexto(f, c.Clave, v); _editando = null; Marcar(f); }
+
+    private void Descartar()
+    {
+        for (var i = 0; i < _filas.Count; i++)
+        {
+            var k = MatrizProductosReglas.Clave(Nivel, _filas[i]);
+            if (_cambios.Contains(k)) _filas[i] = MatrizProductosReglas.Copia(_originales[k]);
+        }
+        _cambios.Clear(); _editando = null;
+    }
+
+    private async Task GuardarAsync()
+    {
+        if (_cambios.Count == 0) return;
+        _guardando = true;
+        try
+        {
+            var dto = new MatrizProductosGuardarDto { NIVEL = Nivel, FILAS = _filas.Where(f => _cambios.Contains(MatrizProductosReglas.Clave(Nivel, f))).ToList() };
+            var resp = await Http.PostAsJsonAsync($"{EstandarRoute.MatrizProductos}/guardar", dto);
+            var body = await resp.Content.ReadFromJsonAsync<ApiResponse<MatrizProductosGuardado>>();
+            if (!resp.IsSuccessStatusCode || body is null || !body.Success) { Snackbar.Add(body?.Message ?? $"No se pudo guardar ({(int)resp.StatusCode}).", Severity.Error); return; }
+            Snackbar.Add($"{MatrizProductosReglas.Titulo(Nivel)}: {body.Data?.FILAS_ACTUALIZADAS ?? dto.FILAS.Count} registro(s) guardado(s).", Severity.Success);
+            foreach (var f in dto.FILAS) _originales[MatrizProductosReglas.Clave(Nivel, f)] = MatrizProductosReglas.Copia(f);
+            _cambios.Clear(); _editando = null;
+        }
+        catch (Exception ex) { await ErrorLog.AvisarAsync(Snackbar, ex, nameof(MatrizProductosNivel), nameof(GuardarAsync), "No se pudo guardar la matriz"); }
+        finally { _guardando = false; }
+    }
+
+    private IEnumerable<ComboboxItem> Opciones(string? lista) => lista switch
+    {
+        "tipo" => Listas.TiposProducto, "valor" => Listas.TiposValorCalculo, "um" => Listas.UnidadesMedida, "lectura" => Listas.TiposLectura, _ => Enumerable.Empty<ComboboxItem>()
+    };
+
+    private string TextoCombo(string? lista, string? v)
+        => string.IsNullOrEmpty(v) ? "" : Opciones(lista).FirstOrDefault(o => o.Id.Trim() == v.Trim())?.Texto ?? v;
+
+    private RenderFragment Celda(MatrizProductoFila f, MatrizProductosCampo c) => __b =>
+    {
+        var k = MatrizProductosReglas.Clave(Nivel, f);
+        if (c.Tipo == "bool")
+        {
+            var marcada = MatrizProductosReglas.GetBool(f, c.Clave);
+            var hab = MatrizProductosReglas.Habilitada(c, f);
+            __b.OpenElement(0, "td"); __b.AddAttribute(1, "data-celda", $"{k}:{c.Clave}");
+            __b.OpenElement(2, "input"); __b.AddAttribute(3, "type", "checkbox"); __b.AddAttribute(4, "checked", marcada); __b.AddAttribute(5, "disabled", !hab);
+            __b.AddAttribute(6, "onchange", EventCallback.Factory.Create<ChangeEventArgs>(this, e => CambiarBool(f, c, e.Value is true || (e.Value?.ToString() ?? "").Equals("true", StringComparison.OrdinalIgnoreCase))));
+            __b.CloseElement(); __b.CloseElement();
+            return;
+        }
+        var valor = MatrizProductosReglas.GetTexto(f, c.Clave);
+        var editando = _editando is { } ed && ed.fila == k && ed.campo == c.Clave;
+        __b.OpenElement(10, "td"); __b.AddAttribute(11, "data-celda", $"{k}:{c.Clave}");
+        if (!editando)
+        {
+            __b.OpenElement(12, "span"); __b.AddAttribute(13, "class", "mtx-val"); __b.AddAttribute(14, "title", valor ?? "");
+            __b.AddAttribute(15, "onclick", EventCallback.Factory.Create<MouseEventArgs>(this, () => _editando = (k, c.Clave)));
+            __b.AddContent(16, c.Tipo == "combo" ? TextoCombo(c.Lista, valor) : valor);
+            if (string.IsNullOrEmpty(valor)) __b.AddContent(17, "—");
+            __b.CloseElement();
+        }
+        else if (c.Tipo == "combo")
+        {
+            __b.OpenElement(20, "select"); __b.AddAttribute(21, "data-editor", c.Clave);
+            __b.AddAttribute(22, "onchange", EventCallback.Factory.Create<ChangeEventArgs>(this, e => CambiarTexto(f, c, e.Value?.ToString())));
+            __b.OpenElement(23, "option"); __b.AddAttribute(24, "value", ""); __b.AddContent(25, "(vacío)"); __b.CloseElement();
+            foreach (var o in Opciones(c.Lista))
+            {
+                __b.OpenElement(26, "option"); __b.AddAttribute(27, "value", o.Id.Trim()); __b.AddAttribute(28, "selected", o.Id.Trim() == valor?.Trim()); __b.AddContent(29, o.Texto); __b.CloseElement();
+            }
+            __b.CloseElement();
+        }
+        else
+        {
+            __b.OpenElement(30, "input"); __b.AddAttribute(31, "type", "text"); __b.AddAttribute(32, "data-editor", c.Clave); __b.AddAttribute(33, "value", valor);
+            __b.AddAttribute(34, "onchange", EventCallback.Factory.Create<ChangeEventArgs>(this, e => CambiarTexto(f, c, e.Value?.ToString())));
+            __b.CloseElement();
+        }
+        __b.CloseElement();
+    };
+}

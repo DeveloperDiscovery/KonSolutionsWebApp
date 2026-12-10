@@ -36,11 +36,11 @@ public class Tests : TestContext
     (IRenderedComponent<RegistroCompraIncidenciasPanel> c, Fake f) Dibuja(bool devolucion)
     {
         var fake = new Fake();
-        Services.AddMudServices();
+        Services.AddMudServices(); Services.AddScoped<KONSolutions.Web.Services.EtiquetasService>(); Services.AddScoped<KONSolutions.Web.Services.GrillaLayoutService>(); Services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
         JSInterop.Mode = JSRuntimeMode.Loose;
         Services.AddSingleton(new HttpClient(fake) { BaseAddress = new Uri("http://x/") });
         Services.AddBlazoredLocalStorage();
-        Services.AddScoped<ErrorLogService>();
+        Services.AddScoped<ErrorLogService>(); Services.AddScoped<ConfigService>();
         RenderComponent<MudBlazor.MudPopoverProvider>(); RenderComponent<MudBlazor.MudSnackbarProvider>(); RenderComponent<MudBlazor.MudDialogProvider>();
         var c = RenderComponent<RegistroCompraIncidenciasPanel>(p => p.Add(x => x.NumRegistro, 9000002m).Add(x => x.EsDevolucion, devolucion).Add(x => x.PermiteGuia, devolucion));
         c.WaitForState(() => c.Markup.Contains("OTRA FACTURA"));
@@ -127,10 +127,10 @@ public class Tests : TestContext
     [Fact]
     public void Cargo_ConGuia_PeroSinColumnaDeCantidadDevuelta()
     {
-        Services.AddMudServices();
+        Services.AddMudServices(); Services.AddScoped<KONSolutions.Web.Services.EtiquetasService>(); Services.AddScoped<KONSolutions.Web.Services.GrillaLayoutService>(); Services.AddSingleton<Microsoft.Extensions.Configuration.IConfiguration>(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
         JSInterop.Mode = JSRuntimeMode.Loose;
         Services.AddSingleton(new HttpClient(new Fake()) { BaseAddress = new Uri("http://x/") });
-        Services.AddBlazoredLocalStorage(); Services.AddScoped<ErrorLogService>();
+        Services.AddBlazoredLocalStorage(); Services.AddScoped<ErrorLogService>(); Services.AddScoped<ConfigService>();
         RenderComponent<MudBlazor.MudPopoverProvider>(); RenderComponent<MudBlazor.MudSnackbarProvider>(); RenderComponent<MudBlazor.MudDialogProvider>();
         var c = RenderComponent<RegistroCompraIncidenciasPanel>(p => p.Add(x => x.NumRegistro, 9000002m).Add(x => x.EsDevolucion, false).Add(x => x.PermiteGuia, true));
         c.WaitForState(() => c.Markup.Contains("T001-00000005"));

@@ -1,0 +1,132 @@
+@using System.Globalization
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Shared.Common
+@inject HttpClient Http
+
+@* Cierre y arqueo de caja: el sistema dice cuanto efectivo deberia haber; el cajero cuenta (total o por billetes y monedas), declara lo de los otros medios y, si hay diferencia, escribe el motivo. *@
+<MudDialog>
+    <TitleContent><MudText Typo="Typo.h6" data-titulo="cierre-caja">Cierre y arqueo de caja</MudText></TitleContent>
+    <DialogContent>
+        @if (_cargando)
+        {
+            <MudProgressCircular Indeterminate="true" Size="Size.Small" />
+        }
+        else if (_arq is null)
+        {
+            <MudAlert Severity="Severity.Error" Dense="true" data-error="arqueo">@_error</MudAlert>
+        }
+        else
+        {
+            var r = _arq.Resumen;
+            <MudText Class="mb-2" Style="opacity:.75;" data-arqueo-caja="1">@r.DES_CAJA · Turno @r.DES_TURNO · @r.NUM_COBROS cobro(s) por @N2(r.VAL_TOTAL_COBRADO)</MudText>
+            @if (r.NUM_CUENTAS_ABIERTAS > 0)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" data-aviso="cuentas-abiertas">Hay @r.NUM_CUENTAS_ABIERTAS cuenta(s) abierta(s) en tu zona: cóbralas o anúlalas antes de cerrar la caja.</MudAlert>
+            }
+            <div class="mono mb-3" data-arqueo-resumen="1">
+                <div class="d-flex justify-space-between"><span>Saldo inicial</span><span data-v="inicial">@N2(r.VAL_SALDO_INICIAL)</span></div>
+                <div class="d-flex justify-space-between"><span>+ Efectivo cobrado</span><span data-v="efectivo">@N2(r.VAL_EFECTIVO_COBRADO)</span></div>
+                @if (r.VAL_OTROS_INGRESOS != 0) { <div class="d-flex justify-space-between"><span>+ Otros ingresos de la caja</span><span data-v="ingresos">@N2(r.VAL_OTROS_INGRESOS)</span></div> }
+                @if (r.VAL_OTRAS_SALIDAS != 0) { <div class="d-flex justify-space-between"><span>− Otras salidas de la caja</span><span data-v="salidas">@N2(r.VAL_OTRAS_SALIDAS)</span></div> }
+                <div class="d-flex justify-space-between" style="font-weight:700;border-top:1px solid var(--line);margin-top:4px;padding-top:4px;"><span>Efectivo esperado</span><span data-v="esperado">@N2(r.VAL_ESPERADO)</span></div>
+            </div>
+
+            <MudText Typo="Typo.subtitle2" Class="mb-1">Conteo del efectivo (opcional)</MudText>
+            <div class="d-flex flex-wrap gap-2 mb-2" data-conteo="1">
+                @foreach (var den in _denominaciones)
+                {
+                    var d = den;
+                    <MudNumericField T="int?" Value="@Cant(d)" ValueChanged="@(v => SetCant(d, v))" Label="@N2(d)" Variant="Variant.Outlined" Margin="Margin.Dense" Min="0" Immediate="true" Style="width:90px;" data-den="@d.ToString(CultureInfo.InvariantCulture)" />
+                }
+            </div>
+            <MudNumericField T="decimal?" Culture="@CultureInfo.InvariantCulture" Value="_contado" ValueChanged="@(v => _contado = v)" Label="Efectivo contado" Variant="Variant.Outlined" Margin="Margin.Dense" Min="0" Immediate="true" Class="mb-1" data-campo="contado" />
+            @if (_contado is { } ct)
+            {
+                var dif = PosReglas.DiferenciaArqueo(ct, r.VAL_ESPERADO);
+                <MudText Class="mono mb-2" Style="@(dif == 0 ? "color:#16a34a;" : "color:#dc2626;")" data-diferencia="@(dif == 0 ? "0" : dif < 0 ? "faltante" : "sobrante")">@PosReglas.TextoDiferencia(dif)</MudText>
+            }
+
+            @if (_arq.Medios.Any(m => !m.FLG_EFECTIVO))
+            {
+                <MudText Typo="Typo.subtitle2" Class="mb-1">Otros medios de pago (lo que dicen tus vouchers)</MudText>
+                @foreach (var m in _arq.Medios.Where(x => !x.FLG_EFECTIVO))
+                {
+                    var med = m;
+                    <div class="d-flex align-center gap-2 mb-1" data-medio="@med.COD_FORMA_PAGO">
+                        <span style="flex:1;">@med.DES_FORMA_PAGO <span class="mono" style="opacity:.7;">(sistema @N2(med.VAL_SISTEMA))</span></span>
+                        <MudNumericField T="decimal?" Culture="@CultureInfo.InvariantCulture" Value="@Decl(med.COD_FORMA_PAGO)" ValueChanged="@(v => SetDecl(med.COD_FORMA_PAGO, v))" Label="Declarado" Variant="Variant.Outlined" Margin="Margin.Dense" Min="0" Immediate="true" Style="width:130px;" data-declarado="@med.COD_FORMA_PAGO" />
+                    </div>
+                }
+            }
+            <MudTextField T="string" @bind-Value="_motivo" Immediate="true" Label="Observación / motivo de la diferencia" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2" MaxLength="500" data-campo="motivo-cierre" />
+            @if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2" data-error="cierre">@_error</MudAlert> }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Cancel())" Style="@EstilosBoton.Cancelar" data-accion="cancelar-cierre">Cancelar</MudButton>
+        <MudButton Variant="Variant.Filled" Style="@EstilosBoton.Confirmar" Disabled="@(_arq is null || _trabajando || !PosReglas.PuedeCerrarCaja(_arq.Resumen.NUM_CUENTAS_ABIERTAS, _contado, _arq.Resumen.VAL_ESPERADO, _motivo))" OnClick="Cerrar" data-accion="confirmar-cierre">Cerrar caja</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+
+    private PosArqueo? _arq;
+    private bool _cargando = true, _trabajando;
+    private string? _error, _motivo;
+    private decimal? _contado;
+    private readonly Dictionary<decimal, int> _conteo = new();
+    private readonly Dictionary<short, decimal?> _decl = new();
+
+    private static string N2(decimal v) => v.ToString("N2", CultureInfo.InvariantCulture);
+    private int? Cant(decimal d) => _conteo.TryGetValue(d, out var c) && c > 0 ? c : null;
+    private decimal? Decl(short f) => _decl.TryGetValue(f, out var v) ? v : null;
+    private void SetDecl(short f, decimal? v) => _decl[f] = v;
+
+    /// <summary>Al contar billetes y monedas el efectivo contado se calcula solo (se puede corregir a mano).</summary>
+    private void SetCant(decimal d, int? v)
+    {
+        _conteo[d] = Math.Max(0, v ?? 0);
+        _contado = PosReglas.TotalConteo(_conteo.Select(k => new PosConteoItem { VAL = k.Key, CAN = k.Value }));
+    }
+
+    private decimal[] _denominaciones = PosReglas.Denominaciones;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            _denominaciones = PosReglas.DenominacionesDe(await Http.SafeGetAsync<List<PosBilletaje>>($"{ApiRoutes.Comercial.Pos}/billetaje?moneda=PEN"));
+            var resp = await Http.GetAsync($"{ApiRoutes.Comercial.Pos}/caja/arqueo");
+            ApiResponse<PosArqueo>? body = null;
+            try { body = await resp.Content.ReadFromJsonAsync<ApiResponse<PosArqueo>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+            if (!resp.IsSuccessStatusCode || body?.Data is null) { _error = body?.Message ?? $"No se pudo leer el arqueo ({(int)resp.StatusCode})."; return; }
+            _arq = body.Data;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _cargando = false; }
+    }
+
+    private async Task Cerrar()
+    {
+        if (_arq is null || _contado is null) return;
+        _trabajando = true; _error = null;
+        try
+        {
+            var dto = new PosCierreCajaDto
+            {
+                VAL_CONTADO = _contado.Value, DES_OBSERVACION = string.IsNullOrWhiteSpace(_motivo) ? null : _motivo.Trim(),
+                CONTEO = _conteo.Where(k => k.Value > 0).Select(k => new PosConteoItem { VAL = k.Key, CAN = k.Value }).ToList(),
+                DECLARADOS = _decl.Where(k => k.Value is not null).Select(k => new PosDeclaradoMedio { COD_FORMA_PAGO = k.Key, VAL_DECLARADO = k.Value!.Value }).ToList()
+            };
+            var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Comercial.Pos}/caja/cierre", dto);
+            ApiResponse<PosCierreCajaResultado>? body = null;
+            try { body = await resp.Content.ReadFromJsonAsync<ApiResponse<PosCierreCajaResultado>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+            if (!resp.IsSuccessStatusCode || body?.Data is null) { _error = body?.Message ?? $"No se pudo cerrar la caja ({(int)resp.StatusCode})."; return; }
+            MudDialog.Close(DialogResult.Ok(body.Data));
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _trabajando = false; }
+    }
+}

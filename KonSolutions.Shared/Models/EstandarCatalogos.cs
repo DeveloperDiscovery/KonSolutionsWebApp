@@ -42,6 +42,8 @@ public class Estado
     public string? DES_BACKCOLOR              { get; set; }
     public string? DES_FORECOLOR              { get; set; }
     public byte[]? IMG_PICTURE                { get; set; }
+    /// <summary>Tiene imagen (las listas no traen la imagen; solo el detalle).</summary>
+    public bool FLG_IMAGEN                    { get; set; }
     public string? COD_USUARIO_REGISTRO       { get; set; }
     public string? COD_ESTACION_REGISTRO      { get; set; }
     public DateTime? FEC_REGISTRO             { get; set; }
@@ -423,6 +425,7 @@ public class Productos
     /// es una propiedad de lo que se guarda: el mismo proceso puede dejar rollos y kilos a
     /// granel. Lo lee PROC_LOGISTICA_REQUERIMIENTOS_STOCK_MAKERESERVA.</summary>
     public bool     FLG_INDIVISIBLE                         { get; set; }
+    public int?     NUM_LEAD_TIME_MINUTOS                   { get; set; }
     public int?      COD_TIPO_ESTADO                        { get; set; }
     public int?      COD_ESTADO                             { get; set; }
     public string?  DES_CUBSO                               { get; set; }
@@ -506,6 +509,13 @@ public class FamiliasProducto
     public string? COD_FAMILIA_PRODUCTO_ALIAS      { get; set; }
     [Required] public string DES_FAMILIA_PRODUCTO  { get; set; } = "";
     public bool?   FLG_BIEN                        { get; set; }
+    /// <summary>Solo UNO de los tres y solo en bienes: control de stock, produccion a pedido inmediato o programado.</summary>
+    public bool?   FLG_CONTROL_STOCK               { get; set; }
+    public bool?   FLG_PRODUCCION_A_PEDIDO_INMEDIATO  { get; set; }
+    public bool?   FLG_PRODUCCION_A_PEDIDO_PROGRAMADO { get; set; }
+    /// <summary>Proceso (cocina, bar...) de la familia; nulo = sin proceso.</summary>
+    public string? COD_PROCESO                     { get; set; }
+    public string? DES_PROCESO                     { get; set; }
     public string? COD_CUBSO                       { get; set; }
     public string  COD_TIPO_PRODUCTO               { get; set; } = "";
     public string  COD_PARTIDA_ARANCELARIA         { get; set; } = "";
@@ -517,6 +527,13 @@ public class FamiliasProducto
     public string  DES_ESTADO                      { get; set; } = "";
     public string  DES_BACKCOLOR                   { get; set; } = "";
     public string  DES_FORECOLOR                   { get; set; } = "";
+    /// <summary>Imagen propia (pedidos / POS).</summary>
+    public byte[]? IMG_PICTURE                { get; set; }
+    /// <summary>Tiene imagen (las listas no traen la imagen; solo el detalle).</summary>
+    public bool FLG_IMAGEN                    { get; set; }
+    /// <summary>Colores PROPIOS (DES_BACKCOLOR / DES_FORECOLOR son los del estado).</summary>
+    public string? DES_BACKCOLOR_FAMILIA            { get; set; }
+    public string? DES_FORECOLOR_FAMILIA            { get; set; }
     public string  DES_GRUPO_PRODUCTO              { get; set; } = "";
     public string  DES_TIPO_PRODUCTO               { get; set; } = "";
     public string? DES_CUBSO                       { get; set; }
@@ -555,6 +572,13 @@ public class SubFamiliasProducto
     public string  DES_ESTADO                        { get; set; } = "";
     public string  DES_BACKCOLOR                     { get; set; } = "";
     public string  DES_FORECOLOR                     { get; set; } = "";
+    /// <summary>Imagen propia (pedidos / POS).</summary>
+    public byte[]? IMG_PICTURE                { get; set; }
+    /// <summary>Tiene imagen (las listas no traen la imagen; solo el detalle).</summary>
+    public bool FLG_IMAGEN                    { get; set; }
+    /// <summary>Colores PROPIOS (DES_BACKCOLOR / DES_FORECOLOR son los del estado).</summary>
+    public string? DES_BACKCOLOR_SUB_FAMILIA            { get; set; }
+    public string? DES_FORECOLOR_SUB_FAMILIA            { get; set; }
     public string  DES_FAMILIA_PRODUCTO              { get; set; } = "";
     public string  DES_TIPO_PRODUCTO                 { get; set; } = "";
     public string? DES_CUBSO                         { get; set; }
@@ -712,6 +736,18 @@ public class TipoOperacion
     /// <summary>Tipo de estado que gobierna las LÍNEAS del documento, distinto del de la
     /// cabecera. Permite que el detalle tenga su propio flujo de estados.</summary>
     public int? COD_TIPO_ESTADO_DETALLE_RELACIONADO { get; set; }
+    /// <summary>Obligatorios si FLG_PROVISION: los estados de pago y de conciliación con que nacen los comprobantes de este tipo (script 211).</summary>
+    public int? COD_TIPO_ESTADO_PAGO { get; set; }
+    public int? COD_TIPO_ESTADO_CONCILIACION { get; set; }
+    /// <summary>Forma de pago del movimiento de caja o banco: solo se indica con FLG_CAJA o FLG_BANCO (script 212).</summary>
+    public int? COD_FORMA_PAGO { get; set; }
+    public bool? FLG_PAGO_ENTIDAD { get; set; }
+    public bool? FLG_TRANSFERENCIA { get; set; }
+    /// <summary>Solo con FLG_TRANSFERENCIA: la transferencia es entre cuentas de la empresa (el destino solo puede ser una cuenta de la empresa). Script 219.</summary>
+    public bool? FLG_ENTRE_EMPRESA { get; set; }
+    /// <summary>El tipo es un deposito en una cuenta bancaria (marca libre). Script 219.</summary>
+    public bool? FLG_DEPOSITO_CUENTA { get; set; }
+    public bool? FLG_RENDICION_CUENTAS { get; set; }
     public int? COD_TIPO_ESTADO { get; set; }
     public int? COD_ESTADO      { get; set; }
 
@@ -726,6 +762,9 @@ public class TipoOperacion
     public string? DES_CLASE_OPERACION_SINCRONIZADA { get; set; }
     public string? DES_TIPO_OPERACION_SINCRONIZADA  { get; set; }
     public string? DES_TIPO_ESTADO_RELACIONADO       { get; set; }
+    public string? DES_TIPO_ESTADO_PAGO              { get; set; }
+    public string? DES_TIPO_ESTADO_CONCILIACION      { get; set; }
+    public string? DES_FORMA_PAGO                    { get; set; }
     public string  COD_USUARIO_REGISTRO       { get; set; } = "";
     public string  COD_ESTACION_REGISTRO      { get; set; } = "";
     public DateTime? FEC_REGISTRO             { get; set; }
@@ -844,6 +883,12 @@ public class ConfiguracionGeneral
     public string   DES_BUTTON_FORECOLOR              { get; set; } = "";
     public string   DES_CULTURE                       { get; set; } = "es-PE";
     public string   COD_MONEDA_OFICIAL                { get; set; } = "";
+    /// <summary>Entidad que es la empresa (ESTANDAR.ENTIDADES); por defecto de los catalogos de precios.</summary>
+    public decimal? COD_ENTIDAD_EMPRESA               { get; set; }
+    /// <summary>Clasificación de los productos COMBO: grupo, o grupo + familia, o grupo + familia + subfamilia (lo no indicado = todos).</summary>
+    public string?  COD_GRUPO_PRODUCTO_COMBO          { get; set; }
+    public string?  COD_FAMILIA_PRODUCTO_COMBO        { get; set; }
+    public string?  COD_SUB_FAMILIA_PRODUCTO_COMBO    { get; set; }
     public string   COD_MONEDA_EXTRANJERA_REFERENCIA  { get; set; } = "";
     public string   COD_MONEDA_PIVOT_TIPO_CAMBIO      { get; set; } = "";
     public int      NUM_CHARACTERS_MIO_SEARCH         { get; set; } = 3;
@@ -896,6 +941,38 @@ public class ConfiguracionGeneral
     public string?  COD_SUB_FAMILIA_PRODUCTO_ESTACION_RFID { get; set; }
     public string?  COD_PRODUCTO_ESTACION_RFID { get; set; }
     public string?  COD_KEY_PATHFILE_PLANTILLA_RFID { get; set; }
+    /// <summary>Ruta (ENTORNO.PATHFILES) donde están las imágenes de los productos.</summary>
+    public string?  COD_KEY_PATHFILE_IMAGENES_PRODUCTO { get; set; }
+    /// <summary>Cargos por defecto (ADMINISTRACION.CARGOS).</summary>
+    public int?     COD_CARGO_ALMACENERO { get; set; }
+    public int?     COD_CARGO_CAJERO { get; set; }
+    public int?     COD_CARGO_MOZO { get; set; }
+    public int?     COD_CARGO_COCINERO { get; set; }
+    public int?     COD_CARGO_ADMINISTRADOR { get; set; }
+    public int?     COD_CARGO_GERENTE_GENERAL { get; set; }
+    /// <summary>Restaurante: producto de servicio de la propina de mozo (ESTANDAR.PRODUCTOS).</summary>
+    public string?  COD_PRODUCTO_PROPINA_MOZO { get; set; }
+    public string?  DES_PRODUCTO_PROPINA_MOZO { get; set; }
+    /// <summary>Restaurante: tipo de motivo (TIPOS_MOTIVOS) de la anulacion de un pedido desde la estacion; null = no se pide motivo.</summary>
+    public short?   COD_TIPO_MOTIVO_ANULACION_ESTACION { get; set; }
+    public string?  DES_TIPO_MOTIVO_ANULACION_ESTACION { get; set; }
+    public decimal? COD_ENTIDAD_MOZO_CAJA { get; set; }
+    public string?  DES_ENTIDAD_MOZO_CAJA { get; set; }
+    public string?  COD_PRODUCTO_DELIVERY { get; set; }
+    public string?  DES_PRODUCTO_DELIVERY { get; set; }
+    /// <summary>Operacion (clase + tipo) con la que se registran las compras de bienes y la de servicios; de su formulacion sale el IGV. Gastos de caja y rendicion de cuentas.</summary>
+    public string? COD_CLASE_OPERACION_COMPRAS { get; set; }
+    public string? COD_TIPO_OPERACION_COMPRAS { get; set; }
+    public string? COD_CLASE_OPERACION_SERVICIOS { get; set; }
+    public string? COD_TIPO_OPERACION_SERVICIOS { get; set; }
+    public string? COD_CLASE_OPERACION_HONORARIOS { get; set; }
+    public string? COD_TIPO_OPERACION_HONORARIOS { get; set; }
+    public string? DES_TIPO_OPERACION_HONORARIOS { get; set; }
+    /// <summary>Tipo de concepto financiero (Finanzas) de la rendición de cuentas.</summary>
+    public string? COD_TIPO_CONCEPTO_FINANCIERO_RENDICION { get; set; }
+    public string? DES_TIPO_OPERACION_COMPRAS { get; set; }
+    public string? DES_TIPO_OPERACION_SERVICIOS { get; set; }
+    public decimal? NUM_FACTOR_RECORRIDO_DELIVERY { get; set; }
     public string?  DES_ARCHIVO_PLANTILLA_RFID { get; set; }
     // Compras (pestaña Compras): la ruta (Entorno > Rutas de archivos) de donde se importan los XML de los proveedores, las subcarpetas a donde pasan los importados y los que fallaron,
     // el tipo de operación con el que entran si no se elige otro, y las tolerancias de la validación (precio en %, importe por redondeo).
@@ -905,6 +982,7 @@ public class ConfiguracionGeneral
     public string?  COD_TIPO_OPERACION_COMPRAS_XML { get; set; }
     public decimal? TAS_TOLERANCIA_PRECIO_COMPRAS { get; set; }
     public decimal? VAL_TOLERANCIA_IMPORTE_COMPRAS { get; set; }
+    public decimal? VAL_DESCUENTO_MAXIMO { get; set; }
     // Carga de XML recibidos (pestaña Compras > XML recibidos): las tres carpetas de Outlook (recepción, procesados y errores), cada cuántos minutos se revisa el correo y si la carga automática está activa.
     // Los archivos bajados se guardan en la misma ruta de Compras (arriba), con sus mismas subcarpetas de procesados y errores.
     public bool?    FLG_XML_RECIBIDOS_ACTIVO { get; set; }
@@ -1048,6 +1126,21 @@ public class TablaTipoEstadoDto
 {
     [Required] public string DES_TABLA { get; set; } = "";
     public int?   COD_TIPO_ESTADO { get; set; }
+}
+
+public class TablaTipoMotivo
+{
+    public string DES_TABLA       { get; set; } = "";
+    public int?   COD_TIPO_MOTIVO { get; set; }
+
+    // Viene por JOIN a ESTANDAR.TIPOS_MOTIVOS (Showall/Showcombox/Search).
+    public string? DES_TIPO_MOTIVO { get; set; }
+}
+
+public class TablaTipoMotivoDto
+{
+    [Required] public string DES_TABLA { get; set; } = "";
+    public int?   COD_TIPO_MOTIVO { get; set; }
 }
 
 /// <summary>Fila de PROC_ENTORNO_TABLAS_TIPOS_ESTADO_TABLASDISPONIBLES — tablas del sistema

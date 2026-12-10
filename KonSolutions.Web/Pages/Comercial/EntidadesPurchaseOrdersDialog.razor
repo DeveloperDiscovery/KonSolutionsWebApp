@@ -7,6 +7,7 @@
 @using TemporadaModel = KONSolutions.Shared.Models.Comercial.EntidadesTemporadas
 @using ColeccionModel = KONSolutions.Shared.Models.Comercial.EntidadesTemporadasColecciones
 @using ComercialRoute = KONSolutions.Web.Services.ApiRoutes.Comercial
+@using System.Net.Http.Json
 @inject HttpClient Http
 @inject ISnackbar Snackbar
 @inject ErrorLogService ErrorLog
@@ -88,6 +89,22 @@
                 </MudItem>
             </MudGrid>
 
+            @* GRUPO / FAMILIA / SUB FAMILIA de producto de la orden (script 379): cada uno depende del anterior. *@
+            <MudGrid Spacing="2" Class="mb-0">
+                <MudItem xs="12" sm="4">
+                    <AriaCombo TItem="ComboboxItem" Items="_grupos" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_model.COD_GRUPO_PRODUCTO" ValueChanged="OnGrupoChangedAsync"
+                               Label="Grupo de producto" Disabled="_readonly" />
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <AriaCombo TItem="ComboboxItem" Items="_familias" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_model.COD_FAMILIA_PRODUCTO" ValueChanged="OnFamiliaChangedAsync"
+                               Label="Familia de producto" Disabled="@(_readonly || string.IsNullOrEmpty(_model.COD_GRUPO_PRODUCTO))" />
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <AriaCombo TItem="ComboboxItem" Items="_subFamilias" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_model.COD_SUB_FAMILIA_PRODUCTO" ValueChanged="@(v => _model.COD_SUB_FAMILIA_PRODUCTO = string.IsNullOrEmpty(v) ? null : v)"
+                               Label="Sub familia de producto" Disabled="@(_readonly || string.IsNullOrEmpty(_model.COD_FAMILIA_PRODUCTO))" />
+                </MudItem>
+            </MudGrid>
+
             @* Editable + Mask: la fecha se escribe o se elige del calendario, indistinto.
                Y ReadOnly en vez de Disabled — es lo que usa el resto de la solución: deja el
                campo legible en modo consulta en vez de apagarlo. *@
@@ -148,6 +165,36 @@
 
     private Modelo _model = new();
     private bool _esNuevo, _saving;
+
+    // Grupo / familia / sub familia de producto (script 379)
+    private List<ComboboxItem> _grupos = new(), _familias = new(), _subFamilias = new();
+    private sealed class FamiliaLite { public string COD_FAMILIA_PRODUCTO { get; set; } = ""; public string DES_FAMILIA_PRODUCTO { get; set; } = ""; }
+    private sealed class SubLite { public string COD_SUB_FAMILIA_PRODUCTO { get; set; } = ""; public string DES_SUB_FAMILIA_PRODUCTO { get; set; } = ""; }
+
+    private async Task OnGrupoChangedAsync(string? v)
+    {
+        _model.COD_GRUPO_PRODUCTO = string.IsNullOrEmpty(v) ? null : v; _model.COD_FAMILIA_PRODUCTO = null; _model.COD_SUB_FAMILIA_PRODUCTO = null; _subFamilias = new();
+        await CargarFamiliasAsync();
+    }
+    private async Task OnFamiliaChangedAsync(string? v)
+    {
+        _model.COD_FAMILIA_PRODUCTO = string.IsNullOrEmpty(v) ? null : v; _model.COD_SUB_FAMILIA_PRODUCTO = null;
+        await CargarSubFamiliasAsync();
+    }
+    private async Task CargarFamiliasAsync()
+    {
+        _familias = new();
+        if (string.IsNullOrEmpty(_model.COD_GRUPO_PRODUCTO)) return;
+        var f = await Http.SafeGetAsync<List<FamiliaLite>>($"{ApiRoutes.Estandar.FamiliasProducto}?codGrupoProducto={Uri.EscapeDataString(_model.COD_GRUPO_PRODUCTO)}") ?? new();
+        _familias = f.Select(x => new ComboboxItem { Id = x.COD_FAMILIA_PRODUCTO.Trim(), Texto = x.DES_FAMILIA_PRODUCTO }).ToList();
+    }
+    private async Task CargarSubFamiliasAsync()
+    {
+        _subFamilias = new();
+        if (string.IsNullOrEmpty(_model.COD_GRUPO_PRODUCTO) || string.IsNullOrEmpty(_model.COD_FAMILIA_PRODUCTO)) return;
+        var s = await Http.SafeGetAsync<List<SubLite>>($"{ApiRoutes.Estandar.SubFamiliasProducto}?codGrupoProducto={Uri.EscapeDataString(_model.COD_GRUPO_PRODUCTO)}&codFamiliaProducto={Uri.EscapeDataString(_model.COD_FAMILIA_PRODUCTO)}") ?? new();
+        _subFamilias = s.Select(x => new ComboboxItem { Id = x.COD_SUB_FAMILIA_PRODUCTO.Trim(), Texto = x.DES_SUB_FAMILIA_PRODUCTO }).ToList();
+    }
     private bool _readonly => Modo == CrudModo.Read || Modo == CrudModo.Delete;
 
     protected override async Task OnInitializedAsync()
@@ -156,6 +203,10 @@
         if (Item is not null) MapearDesdeModelo(Item);
         _model.COD_ENTIDAD = CodEntidad;
         if (!_esNuevo && Item is not null) await RecargarDesdeShowbyidAsync();
+        // grupo / familia / sub familia: no vienen de SHOWBYID, se toman de lo que el panel ya trajo
+        if (Item is not null) { _model.COD_GRUPO_PRODUCTO = Item.COD_GRUPO_PRODUCTO; _model.COD_FAMILIA_PRODUCTO = Item.COD_FAMILIA_PRODUCTO; _model.COD_SUB_FAMILIA_PRODUCTO = Item.COD_SUB_FAMILIA_PRODUCTO; }
+        _grupos = (await Http.SafeGetAsync<KONSolutions.Shared.Models.Estandar.ProductosLoadCombosResult>(ApiRoutes.Estandar.ProductosLoadcombos))?.Grupos ?? new();
+        await CargarFamiliasAsync(); await CargarSubFamiliasAsync();
 
         // Al editar una PO que ya tiene temporada, sus colecciones tienen que estar cargadas
         // antes del primer dibujo: si no, el combo aparece vacío con un valor seleccionado que
@@ -251,6 +302,13 @@
 
         // POST al crear, PUT al modificar: el SP de alta rechaza la clave repetida.
         var resp = await Http.GuardarAsync(ruta, _model, _esNuevo);
+        if (resp.IsSuccessStatusCode)
+        {
+            // grupo / familia / sub familia: van por su propio endpoint, ya con la PO grabada
+            resp = await Http.PostAsJsonAsync(ApiRoutes.Comercial.EntidadesPurchaseOrdersProducto,
+                new { _model.COD_ENTIDAD, _model.NUM_PURCHASE_ORDER, _model.COD_GRUPO_PRODUCTO, _model.COD_FAMILIA_PRODUCTO, _model.COD_SUB_FAMILIA_PRODUCTO });
+        }
+
         _saving = false;
         if (resp.IsSuccessStatusCode) { Snackbar.Add(_esNuevo ? "Creada." : "Modificada.", Severity.Success); MudDialog.Close(DialogResult.Ok(true)); }
         else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService,

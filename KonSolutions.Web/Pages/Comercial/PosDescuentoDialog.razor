@@ -1,0 +1,75 @@
+@using System.Globalization
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Shared.Common
+@inject HttpClient Http
+
+@* Descuento manual de una linea o de toda la cuenta (% o monto) con motivo. Pasado el limite configurado pide el usuario y la clave de un supervisor autorizado. *@
+<MudDialog>
+    <TitleContent><MudText Typo="Typo.h6" data-titulo="descuento">Descuento · @Titulo</MudText></TitleContent>
+    <DialogContent>
+        <MudText Class="mb-2" Style="opacity:.75;" data-base="1">Importe base: <b class="mono">@N2(Base)</b>@if (!string.IsNullOrEmpty(Existente)) { <span> · Vigente: <b data-existente="1">@Existente</b></span> }</MudText>
+        <div class="d-flex gap-2 mb-3">
+            <MudButton Variant="@(_tipo == "P" ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" OnClick="@(() => _tipo = "P")" data-tipo="P">Porcentaje %</MudButton>
+            <MudButton Variant="@(_tipo == "M" ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" OnClick="@(() => _tipo = "M")" data-tipo="M">Monto</MudButton>
+        </div>
+        <MudNumericField T="decimal?" Culture="@CultureInfo.InvariantCulture" @bind-Value="_valor" Label="@(_tipo == "P" ? "Porcentaje de descuento" : "Monto de descuento")" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-2" data-campo="valor" />
+        <MudTextField T="string" @bind-Value="_motivo" Immediate="true" Label="Motivo" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-2" MaxLength="200" data-campo="motivo" />
+        @if (Estimado is { } est)
+        {
+            <MudText Class="mono" Style="opacity:.8;" data-estimado="1">Descuento estimado: @N2(est) · Quedaría en @N2(Base - est)</MudText>
+        }
+        @if (_pideAutorizacion)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="my-2" data-aviso="autorizacion">@_mensaje</MudAlert>
+            <MudTextField T="string" @bind-Value="_usuarioAut" Immediate="true" Label="Usuario del supervisor" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-2" data-campo="aut-usuario" />
+            <MudTextField T="string" @bind-Value="_claveAut" Immediate="true" Label="Clave del supervisor" InputType="InputType.Password" Variant="Variant.Outlined" Margin="Margin.Dense" data-campo="aut-clave" />
+        }
+        @if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2" data-error="descuento">@_error</MudAlert> }
+    </DialogContent>
+    <DialogActions>
+        @if (!string.IsNullOrEmpty(Existente)) { <MudButton Color="Color.Error" Disabled="@_trabajando" OnClick="Quitar" data-accion="quitar-descuento">Quitar descuento</MudButton> }
+        <MudButton OnClick="@(() => MudDialog.Cancel())" data-accion="cancelar-descuento">Cancelar</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_trabajando || !PosReglas.DescuentoValido(_tipo, _valor, _motivo) || (_pideAutorizacion && (string.IsNullOrWhiteSpace(_usuarioAut) || string.IsNullOrEmpty(_claveAut))))" OnClick="Aplicar" data-accion="aplicar-descuento">@(_pideAutorizacion ? "Autorizar y aplicar" : "Aplicar")</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public int Pedido { get; set; }
+    [Parameter] public short? Secuencia { get; set; }
+    [Parameter] public string Clase { get; set; } = "PEDBN";
+    [Parameter] public string TipoOperacion { get; set; } = "RESTA";
+    [Parameter] public string Titulo { get; set; } = "";
+    [Parameter] public decimal Base { get; set; }
+    [Parameter] public string? Existente { get; set; }
+
+    private string _tipo = "P";
+    private decimal? _valor;
+    private string? _motivo, _usuarioAut, _claveAut, _error, _mensaje;
+    private bool _pideAutorizacion, _trabajando;
+
+    private static string N2(decimal v) => v.ToString("N2", CultureInfo.InvariantCulture);
+    private decimal? Estimado => _valor is > 0 ? PosReglas.DescuentoEstimado(_tipo, _valor.Value, Base) : null;
+
+    private Task Aplicar() => Enviar(_tipo);
+    private Task Quitar() => Enviar("Q");
+
+    private async Task Enviar(string tipo)
+    {
+        _trabajando = true; _error = null;
+        try
+        {
+            var dto = new PosDescuentoDto { COD_CLASE_OPERACION = Clase, COD_TIPO_OPERACION = TipoOperacion, NUM_PEDIDO_COMERCIAL = Pedido, NUM_SECUENCIA = Secuencia, COD_TIPO = tipo,
+                VAL_VALOR = tipo == "Q" ? null : _valor, DES_MOTIVO = _motivo, AUTORIZA_USUARIO = _pideAutorizacion ? _usuarioAut : null, AUTORIZA_CLAVE = _pideAutorizacion ? _claveAut : null };
+            var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Comercial.Pos}/descuento", dto);
+            ApiResponse<PosDescuentoResultado>? body = null;
+            try { body = await resp.Content.ReadFromJsonAsync<ApiResponse<PosDescuentoResultado>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+            if (!resp.IsSuccessStatusCode || body is null || !body.Success || body.Data is null) { _error = body?.Message ?? $"No se pudo aplicar el descuento ({(int)resp.StatusCode})."; _claveAut = null; return; }
+            if (body.Data.ESTADO == "AUTORIZACION") { _pideAutorizacion = true; _mensaje = body.Data.MENSAJE; return; }
+            MudDialog.Close(DialogResult.Ok(true));
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _trabajando = false; }
+    }
+}

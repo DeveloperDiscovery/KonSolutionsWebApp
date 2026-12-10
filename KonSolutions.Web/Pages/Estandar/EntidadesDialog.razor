@@ -786,6 +786,11 @@
                         }
                     </tbody>
                 </table>
+                <div style="margin-top:16px;max-width:420px;" data-tipo-precio="1">
+                    <AriaCombo TItem="ComboboxItem" Items="_tiposPrecioEntidad" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)"
+                               Value="@_tipoPrecioEntidad" ValueChanged="CambiarTipoPrecioEntidadAsync"
+                               Label="Tipo de precio con el que se trabaja" Disabled="_readonly" Class="mb-0" />
+                </div>
             }
             </div>
             </MudTabPanel>
@@ -1128,6 +1133,7 @@
             CodUnidadComercial = u.COD_UNIDAD_COMERCIAL,
             DesUnidadComercial = u.DES_UNIDAD_COMERCIAL,
             CodPais = u.COD_PAIS,
+            DesPais = u.DES_PAIS ?? "",
             CodTipoEstado = u.COD_TIPO_ESTADO,
             CodEstado = u.COD_ESTADO,
             DesDireccion = u.DES_DIRECCION,
@@ -1140,11 +1146,9 @@
             FecActualizacion = u.FEC_ACTUALIZACION
         }).ToList();
 
-        // PROC_COMERCIAL_ENTIDADES_UNIDADES_COMERCIALES_SHOWALL solo trae el código del país,
-        // no el nombre (no hace JOIN contra ESTANDAR.PAISES) — sin esto el combo se ve vacío
-        // después de recargar aunque el país sí esté guardado. Se resuelve aquí, aparte.
+        // El SP (script 381) ya trae el nombre del país; solo si viniera vacío se resuelve aparte, antes del primer dibujo para que el combo lo muestre.
         await Task.WhenAll(_unidadesComerciales
-            .Where(r => !string.IsNullOrWhiteSpace(r.CodPais))
+            .Where(r => !string.IsNullOrWhiteSpace(r.CodPais) && string.IsNullOrWhiteSpace(r.DesPais))
             .Select(async r => r.DesPais = await ResolverTextoPaisAsync(r.CodPais!) ?? ""));
     }
 
@@ -1319,7 +1323,8 @@
             CargarComboInfoComAsync(ApiRoutes.Estandar.ClasesOperacionCombobox, l => _clasesOperacionInfoCom = l),
             CargarComboInfoComAsync(ApiRoutes.Estandar.MonedasCombobox,         l => _monedasInfoCom = l),
             CargarComboInfoComAsync(ApiRoutes.Comercial.CondicionesPagoCombobox, l => _condicionesPagoInfoCom = l),
-            CargarComboInfoComAsync(ApiRoutes.Comercial.FormasPagoCombobox,      l => _formasPagoInfoCom = l));
+            CargarComboInfoComAsync(ApiRoutes.Comercial.FormasPagoCombobox,      l => _formasPagoInfoCom = l),
+            CargarComboInfoComAsync(ApiRoutes.Comercial.TiposPrecioCombobox,     l => _tiposPrecioEntidad = l));
     }
 
     private async Task CargarComboInfoComAsync(string url, Action<List<ComboboxItem>> asignar)
@@ -1356,10 +1361,30 @@
         await CargarTiposDeClaseInfoComAsync(codClaseOperacion ?? "");
     }
 
+    private List<ComboboxItem> _tiposPrecioEntidad = new(); private string? _tipoPrecioEntidad;
+
+    /// <summary>Tipo de precio con el que se trabaja con la entidad (ESTANDAR.ENTIDADES.COD_TIPO_PRECIO, script 371): se guarda al elegirlo.</summary>
+    private async Task CargarTipoPrecioEntidadAsync()
+    {
+        if (_model.COD_ENTIDAD is null) { _tipoPrecioEntidad = null; return; }
+        try { var r = await Http.GetFromJsonAsync<ApiResponse<int?>>($"{ApiRoutes.Estandar.EntidadesTipoPrecio}/{_model.COD_ENTIDAD}"); _tipoPrecioEntidad = r?.Data?.ToString(); }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(EntidadesDialog), nameof(CargarTipoPrecioEntidadAsync)); }
+    }
+
+    private async Task CambiarTipoPrecioEntidadAsync(string? valor)
+    {
+        if (_model.COD_ENTIDAD is null) return;
+        var anterior = _tipoPrecioEntidad; _tipoPrecioEntidad = valor;
+        var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Estandar.EntidadesTipoPrecio}/{_model.COD_ENTIDAD}", new { COD_TIPO_PRECIO = int.TryParse(valor, out var n) ? (int?)n : null });
+        if (resp.IsSuccessStatusCode) Snackbar.Add("Tipo de precio guardado.", Severity.Success);
+        else { _tipoPrecioEntidad = anterior; await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(EntidadesDialog), nameof(CambiarTipoPrecioEntidadAsync)); }
+    }
+
     private async Task CargarInformacionComercialAsync()
     {
         if (_model.COD_ENTIDAD is null) { _informacionComercial = new(); return; }
         if (_clasesOperacionInfoCom.Count == 0) await CargarCombosInfoComAsync();
+        await CargarTipoPrecioEntidadAsync();
 
         var tareas = _clasesOperacionInfoCom.Select(c =>
             Http.SafeGetAsync<List<KONSolutions.Shared.Models.Comercial.EntidadesInformacionComercial>>(

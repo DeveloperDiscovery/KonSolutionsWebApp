@@ -77,7 +77,7 @@ public class ConfigService
         }
 
         var zoom = Current.ZoomWebUsuario is > 0 ? Current.ZoomWebUsuario.Value : 100;
-        try { await _js.InvokeVoidAsync("appZoom.set", zoom); } catch { }
+        try { await _js.InvokeVoidAsync("appZoom.set", zoom); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
 
         await AplicarAsync();
     }
@@ -175,7 +175,7 @@ public class ConfigService
         css.Append(!string.IsNullOrWhiteSpace(c.FondoWorkspaceBase64)
             ? $"--workspace-bg-image:url('data:image/png;base64,{c.FondoWorkspaceBase64}');"
             : "--workspace-bg-image:none;");
-        try { await _js.InvokeVoidAsync("appConfig.apply", css.ToString()); } catch { }
+        try { await _js.InvokeVoidAsync("appConfig.apply", css.ToString()); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
         OnChange?.Invoke();
     }
 
@@ -294,7 +294,7 @@ public class ConfigService
             app.LogoApp = Convert.ToBase64String(bytes);
             app.LogoAppVersion = cfg.DES_VERSION_LOGO_APLICACION;
         }
-        catch { /* el logo es cosmético: nunca debe tumbar el arranque */ }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); /* el logo es cosmético: nunca debe tumbar el arranque */ }
     }
 
     public string ExportarXml() => Serializar(Current);

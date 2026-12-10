@@ -1,0 +1,78 @@
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Estandar
+@inject ErrorLogService ErrorLog
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+
+@* Versiones del entorno: una sola version cubre Apariencia, Grillas, Inputs y Navegacion. Guardar graba una foto con un nombre; Aplicar la vuelve a poner. *@
+<MudPaper Elevation="0" Class="pa-3 mb-3" Style="border:1px solid var(--line);" data-panel="entorno-versiones">
+    <MudText Typo="Typo.subtitle2" Class="mb-2">Versiones del entorno <span style="opacity:.6;font-weight:400;">(Apariencia, Grillas, Inputs y Navegación juntas)</span></MudText>
+    <div class="d-flex align-center gap-2 flex-wrap">
+        <MudSelect T="short?" Label="Versión guardada" Dense="true" Variant="Variant.Outlined" Style="min-width:220px;max-width:320px;" Value="_sel" ValueChanged="@(v => _sel = v)" data-campo="version-entorno">
+            @foreach (var v in _versiones) { <MudSelectItem T="short?" Value="@((short?)v.NUM_VERSION)">@v.DES_VERSION</MudSelectItem> }
+        </MudSelect>
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_sel is null || _trabajando)" OnClick="Aplicar" data-accion="aplicar-version">Aplicar</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error" Disabled="@(_sel is null || _trabajando)" OnClick="Eliminar" data-accion="eliminar-version">Eliminar</MudButton>
+        <MudSpacer />
+        <MudTextField T="string" Label="Nombre de la versión" Dense="true" Variant="Variant.Outlined" MaxLength="50" Style="max-width:240px;" Value="_nombre" ValueChanged="@(v => _nombre = v)" data-campo="nombre-version" />
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Success" Disabled="@(string.IsNullOrWhiteSpace(_nombre) || _trabajando)" OnClick="Guardar" data-accion="guardar-version">Guardar versión</MudButton>
+    </div>
+    <MudText Typo="Typo.caption" Style="opacity:.65;">Guardar graba primero el entorno que ves en pantalla y lo deja con ese nombre; si el nombre ya existe, lo reemplaza.</MudText>
+</MudPaper>
+
+@code {
+    /// <summary>Graba la configuracion que esta en pantalla (para que la version sea lo que se ve).</summary>
+    [Parameter] public Func<Task>? GuardarPrimero { get; set; }
+    /// <summary>Se aplico una version en el servidor: la pantalla debe recargar los valores del entorno.</summary>
+    [Parameter] public EventCallback OnAplicada { get; set; }
+    private List<ConfiguracionEntornoVersion> _versiones = new();
+    private short? _sel; private string? _nombre; private bool _trabajando;
+    private const string Ruta = "api/v1/estandar/configuracion-general/entorno-versiones";
+
+    protected override async Task OnInitializedAsync() => await Cargar();
+
+    private async Task Cargar()
+    {
+        try
+        {
+            var resp = await Http.GetAsync(Ruta);
+            if (!resp.IsSuccessStatusCode) return;
+            var b = await resp.Content.ReadFromJsonAsync<ApiResponse<List<ConfiguracionEntornoVersion>>>();
+            _versiones = b?.Data ?? new(); if (_sel is not null && _versiones.All(v => v.NUM_VERSION != _sel)) _sel = null;
+        }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+    }
+
+    private async Task<bool> Llama(Func<Task<HttpResponseMessage>> f, string ok, string fallo)
+    {
+        _trabajando = true;
+        try
+        {
+            var resp = await f();
+            if (resp.IsSuccessStatusCode) { Snackbar.Add(ok, Severity.Success); return true; }
+            ApiResponse<object>? b = null; try { b = await resp.Content.ReadFromJsonAsync<ApiResponse<object>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+            Snackbar.Add(b?.Message ?? $"{fallo} ({(int)resp.StatusCode}).", Severity.Error); return false;
+        }
+        catch (Exception ex) { await ErrorLog.AvisarAsync(Snackbar, ex, nameof(EntornoVersionesBarra), nameof(Llama), fallo); return false; }
+        finally { _trabajando = false; }
+    }
+
+    private async Task Guardar()
+    {
+        if (GuardarPrimero is not null) await GuardarPrimero();
+        var nombre = _nombre!.Trim();
+        if (await Llama(() => Http.PostAsJsonAsync(Ruta, new ConfiguracionEntornoVersionGuardarDto { DES_VERSION = nombre }), $"Versión «{nombre}» guardada.", "No se pudo guardar la versión"))
+        { _nombre = null; await Cargar(); _sel = _versiones.FirstOrDefault(v => v.DES_VERSION == nombre)?.NUM_VERSION; }
+    }
+
+    private async Task Aplicar()
+    {
+        if (await Llama(() => Http.PostAsync($"{Ruta}/{_sel}/aplicar", null), "Versión aplicada.", "No se pudo aplicar la versión")) await OnAplicada.InvokeAsync();
+    }
+
+    private async Task Eliminar()
+    {
+        if (await Llama(() => Http.DeleteAsync($"{Ruta}/{_sel}"), "Versión eliminada.", "No se pudo eliminar la versión")) { _sel = null; await Cargar(); }
+    }
+}

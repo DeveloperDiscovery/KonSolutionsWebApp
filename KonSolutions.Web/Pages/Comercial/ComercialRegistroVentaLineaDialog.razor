@@ -1,0 +1,173 @@
+@using System.Globalization
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Shared.Common
+@using System.Net.Http.Json
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+@* Una línea del comprobante de venta (mismo esquema que la línea del Registro de Compras). Si el comprobante tiene pedidos asociados, se puede elegir la línea del pedido a la que corresponde: al elegirla se completan
+   el producto, la cantidad que falta facturar, la unidad, el precio y el descuento del pedido; después se ajusta. El descuento se escribe en % o en importe (el otro se calcula) y el total
+   sale de cantidad × precio − descuento; si se escribe el total, se calcula el precio. *@
+<MudDialog>
+    <TitleContent><MudText Typo="Typo.h6">@(Linea is null ? "Nueva línea" : $"Línea {Linea.NUM_SECUENCIA}")</MudText></TitleContent>
+    <DialogContent>
+        <MudGrid Spacing="2">
+            @if (_lineasPedido.Count > 0)
+            {
+                <MudItem xs="12">
+                    <AriaCombo TItem="ComboboxItem" Items="_lineasPedidoCombo" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)"
+                               Value="@_lineaPedidoElegida" ValueChanged="ElegirLineaPedido" Label="Línea del pedido a la que corresponde" Class="mb-1" />
+                </MudItem>
+            }
+            <MudItem xs="12" md="8">
+                <AriaCombo TItem="ComboboxItem" Items="_productos" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)"
+                           Value="@_producto" ValueChanged="@(v => _producto = string.IsNullOrWhiteSpace(v) ? null : v)"
+                           SearchFunc="BuscarProducto" MinCharacters="2" TextoInicial="@_textoProducto"
+                           Label="Producto (escribe código o nombre)" Obligatorio="true" Class="mb-1" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <AriaCombo TItem="ComboboxItem" Items="_unidades" TextFunc="@(t => t.Texto)" ValueFunc="@(t => t.Id)"
+                           Value="@_unidad" ValueChanged="@(v => _unidad = string.IsNullOrWhiteSpace(v) ? null : v)" Label="Unidad de medida" Class="mb-1" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudTextField T="string" Variant="Variant.Outlined" Label="Descripción tal como la dice el comprobante (opcional)" MaxLength="500" @bind-Value="_descripcion" Immediate="true" data-campo="linea-descripcion" />
+            </MudItem>
+            <MudItem xs="6" md="3">
+                <MudNumericField T="decimal?" Variant="Variant.Outlined" Label="Cantidad" Value="_cantidad" ValueChanged="CambiarCantidad" Immediate="true" Min="0" HideSpinButtons="true" Culture="@CultureInfo.InvariantCulture" data-campo="linea-cantidad" />
+            </MudItem>
+            <MudItem xs="6" md="3">
+                <MudNumericField T="decimal?" Variant="Variant.Outlined" Label="Precio unitario (sin IGV)" Value="_precio" ValueChanged="CambiarPrecio" Immediate="true" Min="0" HideSpinButtons="true" Culture="@CultureInfo.InvariantCulture" data-campo="linea-precio" />
+            </MudItem>
+            <MudItem xs="6" md="3">
+                <MudNumericField T="decimal?" Variant="Variant.Outlined" Label="Descuento (%)" Value="_tasa" ValueChanged="CambiarTasa" Immediate="true" Min="0" Max="100" HideSpinButtons="true" Culture="@CultureInfo.InvariantCulture" data-campo="linea-descuento" />
+            </MudItem>
+            <MudItem xs="6" md="3">
+                <MudNumericField T="decimal?" Variant="Variant.Outlined" Label="Descuento (importe)" Value="_importe" ValueChanged="CambiarImporte" Immediate="true" Min="0" HideSpinButtons="true" Culture="@CultureInfo.InvariantCulture" data-campo="linea-descuento-importe" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <MudNumericField T="decimal?" Variant="Variant.Outlined" Label="Total de la línea" Value="_total" ValueChanged="CambiarTotal" Immediate="true" Min="0" HideSpinButtons="true" Culture="@CultureInfo.InvariantCulture"
+                                 HelperText="Si lo cambias, se calcula el precio unitario." data-campo="linea-total" />
+            </MudItem>
+            @if (_pedidoLinea is not null)
+            {
+                <MudItem xs="12" md="8">
+                    <MudAlert Severity="Severity.Info" Dense="true" Class="mt-1" data-campo="linea-pedido">Línea del pedido <b class="mono">@_pedidoLinea.Value.Pedido.ToString("0")</b>-@_pedidoLinea.Value.Secuencia: queda vinculada al guardar.</MudAlert>
+                </MudItem>
+            }
+        </MudGrid>
+        <MudStack Row="true" Justify="Justify.FlexEnd" Spacing="2" Class="mt-3">
+            <MudButton Variant="Variant.Text" OnClick="@(() => MudDialog.Cancel())" Disabled="_saving" data-accion="cancelar">Cancelar</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Save" OnClick="Guardar" Disabled="_saving" data-accion="guardar-linea">Guardar</MudButton>
+        </MudStack>
+    </DialogContent>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter, EditorRequired] public decimal NumRegistro { get; set; }
+    /// <summary>La línea que se modifica; null = línea nueva.</summary>
+    [Parameter] public ComercialRegistroVentaLinea? Linea { get; set; }
+
+    private List<ComboboxItem> _productos = new(), _unidades = new(), _lineasPedidoCombo = new();
+    private List<ComercialRegistroVentaPedidoLinea> _lineasPedido = new();
+    private string? _producto, _unidad, _descripcion, _textoProducto, _lineaPedidoElegida;
+    private decimal? _cantidad, _precio, _tasa, _importe, _total;
+    private (string Tipo, decimal Pedido, int Secuencia)? _pedidoLinea;
+    private bool _saving;
+
+    private decimal Bruto => Math.Round((_cantidad ?? 0) * (_precio ?? 0), 2);
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (Linea is not null)
+        {
+            _producto = Linea.COD_PRODUCTO; _unidad = Linea.COD_UNIDAD_MEDIDA; _descripcion = Linea.DES_PRODUCTO_COMPROBANTE;
+            _cantidad = Linea.CAN_PRODUCTO; _precio = Linea.PRE_UNITARIO; _tasa = Linea.TAS_DESCUENTO; _importe = Linea.VAL_DESCUENTO; _total = Linea.VAL_TOTAL;
+            _textoProducto = string.IsNullOrWhiteSpace(Linea.COD_PRODUCTO) ? null : $"{Linea.COD_PRODUCTO} — {Linea.DES_PRODUCTO}";
+            if (Linea.NUM_PEDIDO_COMERCIAL is { } np && Linea.NUM_SECUENCIA_PEDIDO_COMERCIAL is { } sp) _pedidoLinea = (Linea.COD_TIPO_OPERACION_PEDIDO ?? "", np, sp);
+        }
+        try { var r = await Http.GetFromJsonAsync<ApiResponse<List<ComboboxItem>>>(ApiRoutes.Estandar.UnidadesMedidaCombobox); _unidades = r?.Data ?? new(); }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialRegistroVentaLineaDialog), nameof(OnInitializedAsync)); }
+        // las líneas de los pedidos asociados (solo para una línea nueva o una sin vínculo)
+        if (Linea?.NUM_PEDIDO_COMERCIAL is null)
+        {
+            try
+            {
+                var r = await Http.GetFromJsonAsync<ApiResponse<List<ComercialRegistroVentaPedidoLinea>>>($"{ApiRoutes.Comercial.RegistroVentas}/{NumRegistro:0}/pedidos/lineas");
+                _lineasPedido = (r?.Data ?? new()).Where(l => l.CAN_PENDIENTE > 0).ToList();
+                _lineasPedidoCombo = _lineasPedido.Select(l => new ComboboxItem { Id = Clave(l), Texto = $"Pedido {l.NUM_PEDIDO_COMERCIAL:0} · línea {l.NUM_SECUENCIA} · {l.COD_PRODUCTO} {l.DES_PRODUCTO} · falta {l.CAN_PENDIENTE:0.######} {l.COD_UNIDAD_MEDIDA}" }).ToList();
+            }
+            catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialRegistroVentaLineaDialog), nameof(OnInitializedAsync)); }
+        }
+    }
+
+    private static string Clave(ComercialRegistroVentaPedidoLinea l) => $"{l.COD_TIPO_OPERACION}|{l.NUM_PEDIDO_COMERCIAL:0}|{l.NUM_SECUENCIA}";
+
+    private void ElegirLineaPedido(string? clave)
+    {
+        _lineaPedidoElegida = string.IsNullOrWhiteSpace(clave) ? null : clave;
+        var l = _lineasPedido.FirstOrDefault(x => Clave(x) == clave);
+        if (l is null) { _pedidoLinea = null; return; }
+        _pedidoLinea = (l.COD_TIPO_OPERACION, l.NUM_PEDIDO_COMERCIAL, l.NUM_SECUENCIA);
+        _producto = l.COD_PRODUCTO; _textoProducto = $"{l.COD_PRODUCTO} — {l.DES_PRODUCTO}"; _unidad = l.COD_UNIDAD_MEDIDA;
+        _cantidad = l.CAN_PENDIENTE; _precio = l.PRE_UNITARIO; _tasa = l.TAS_DESCUENTO;
+        Recalcula(desdeTasa: true);
+    }
+
+    // cantidad, precio y tasa recalculan el importe del descuento y el total; el importe recalcula la tasa; el total recalcula el precio
+    private void Recalcula(bool desdeTasa)
+    {
+        if (desdeTasa) _importe = _tasa is null ? null : Math.Round(Bruto * _tasa.Value / 100m, 2);
+        _total = Bruto - (_importe ?? 0);
+    }
+    private void CambiarCantidad(decimal? v) { _cantidad = v; Recalcula(true); }
+    private void CambiarPrecio(decimal? v) { _precio = v; Recalcula(true); }
+    private void CambiarTasa(decimal? v) { _tasa = v; Recalcula(true); }
+    private void CambiarImporte(decimal? v)
+    {
+        _importe = v;
+        _tasa = Bruto > 0 && v is not null ? Math.Round(v.Value * 100m / Bruto, 3) : _tasa;
+        _total = Bruto - (_importe ?? 0);
+    }
+    private void CambiarTotal(decimal? v)
+    {
+        _total = v;
+        if (v is not null && _cantidad is > 0) { _precio = Math.Round((v.Value + (_importe ?? 0)) / _cantidad.Value, 6); }
+    }
+
+    private async Task<IEnumerable<ComboboxItem>> BuscarProducto(string? texto, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(texto) || texto.Trim().Length < 2) return Enumerable.Empty<ComboboxItem>();
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<ComercialRvBusqueda>>>($"{ApiRoutes.Comercial.RegistroVentas}/productos?search={Uri.EscapeDataString(texto.Trim())}", ct);
+            return (r?.Data ?? new()).Select(x => new ComboboxItem { Id = x.Id, Texto = x.Texto }).ToList();
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialRegistroVentaLineaDialog), nameof(BuscarProducto)); return Enumerable.Empty<ComboboxItem>(); }
+    }
+
+    private async Task Guardar()
+    {
+        if (string.IsNullOrWhiteSpace(_producto) || _cantidad is null or <= 0 || _precio is null)
+        {
+            await ErrorDialogHelper.MostrarAvisoAsync("Indica el producto, una cantidad mayor que cero y el precio.", DialogService, nameof(ComercialRegistroVentaLineaDialog));
+            return;
+        }
+        _saving = true;
+        try
+        {
+            var cuerpo = new
+            {
+                NUM_REGISTRO = NumRegistro, NUM_SECUENCIA = Linea?.NUM_SECUENCIA ?? 0, COD_PRODUCTO = _producto, DES_PRODUCTO_COMPROBANTE = string.IsNullOrWhiteSpace(_descripcion) ? null : _descripcion,
+                CAN_PRODUCTO = _cantidad, COD_UNIDAD_MEDIDA = _unidad, PRE_UNITARIO = _precio, TAS_DESCUENTO = _tasa, VAL_DESCUENTO = _importe,
+                NUM_PEDIDO_COMERCIAL = _pedidoLinea?.Pedido, NUM_SECUENCIA_PEDIDO_COMERCIAL = _pedidoLinea?.Secuencia, COD_TIPO_OPERACION_PEDIDO = string.IsNullOrEmpty(_pedidoLinea?.Tipo) ? null : _pedidoLinea?.Tipo
+            };
+            var resp = Linea is null ? await Http.PostAsJsonAsync($"{ApiRoutes.Comercial.RegistroVentas}/lineas", cuerpo) : await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.RegistroVentas}/lineas", cuerpo);
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ComercialRegistroVentaLineaDialog), nameof(Guardar)); return; }
+            MudDialog.Close(DialogResult.Ok(true));
+        }
+        finally { _saving = false; }
+    }
+}

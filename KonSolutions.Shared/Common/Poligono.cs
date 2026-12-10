@@ -73,7 +73,7 @@ public static class Poligono
 
     /// <summary>Área en metros cuadrados, por la fórmula del cordón (shoelace). Requiere las
     /// medidas reales del nivel: sin ellas el área normalizada no significa nada.</summary>
-    public static double AreaM2(IReadOnlyList<PuntoPoligono> puntos, int? anchoMetros, int? largoMetros)
+    public static double AreaM2(IReadOnlyList<PuntoPoligono> puntos, double? anchoMetros, double? largoMetros)
     {
         if (puntos.Count < 3 || anchoMetros is not > 0 || largoMetros is not > 0) return 0;
         double suma = 0;

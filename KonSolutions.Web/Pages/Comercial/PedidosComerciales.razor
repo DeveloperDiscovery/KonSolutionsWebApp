@@ -29,7 +29,7 @@
    requerimientos le pide líneas al documento por referencia, y esa referencia sólo existe
    mientras el documento siga montado. *@
 <MudTabs Elevation="0" ActivePanelIndex="@_tab" ActivePanelIndexChanged="@(i => _tab = i)"
-         Rounded="true" ApplyEffectsToContainer="true" PanelClass="pt-4" KeepPanelsAlive="true">
+         Rounded="true" ApplyEffectsToContainer="true" PanelClass="pt-1" KeepPanelsAlive="true">
 
 <MudTabPanel Text="@_tituloLista" Icon="@Icons.Material.Filled.List" Disabled="@_enDocumento">
 <div class="d-flex align-center gap-3 mb-4 grid-header-compacto">
@@ -148,6 +148,13 @@
                 <CellTemplate>@context.Item.DES_PEDIDO_COMERCIAL</CellTemplate>
             </TemplateColumn>
 
+            @* Solo en pedidos de venta: la mesa / unidad comercial del pedido (solo lectura). Hidden y no un @if, por lo mismo que las otras columnas condicionales. *@
+            <TemplateColumn Sortable="false" Title="Mesa / Unidad" Width="170" Hidden="@(!EsVenta)">
+                <CellTemplate>@TextoMesa(context.Item.COD_UNIDAD_COMERCIAL, _mesas)</CellTemplate>
+            </TemplateColumn>
+            <TemplateColumn Sortable="false" Title="Casillero" Width="110" Hidden="@(!EsVenta)">
+                <CellTemplate>@TextoSubUnidad(context.Item.COD_SUB_UNIDAD_COMERCIAL, context.Item.DES_SUB_UNIDAD_COMERCIAL)</CellTemplate>
+            </TemplateColumn>
             <TemplateColumn Sortable="false" Title="Entidad" Width="@Limites.ColWidth("COMERCIAL.PEDIDOS_COMERCIALES","DES_NOMBRE_COMPLETO",160,320)">
                 <HeaderTemplate>
                     <div class="d-flex align-center gap-1"><EncabezadoOrdenable Campo="DES_NOMBRE_COMPLETO" Activo="@(_ordenColumna == 3)" Ascendente="_ordenAscendente" OnClick="@(() => ToggleOrden(3))" />
@@ -276,6 +283,9 @@
    información del pedido, pero se trabaja aparte — se eligen, se ven sus líneas y recién
    después se vuelcan. El panel necesita crear líneas en el documento, así que se le pasa
    la referencia al componente de al lado. *@
+@* Las cotizaciones y los pedidos de venta (CTZBN, PEDBN) no nacen de requerimientos de compra: la pestana no aparece en ellas. *@
+@if (MuestraRequerimientos(_codClaseOperacion))
+{
 <MudTabPanel Text="Requerimientos" Icon="@Icons.Material.Filled.Assignment" Disabled="@(!_enDocumento)">
     @if (_enDocumento && _doc is not null)
     {
@@ -291,6 +301,7 @@
                                    OnIncorporado="@(() => _tab = 1)" />
     }
 </MudTabPanel>
+}
 
 @* Cronograma de entregas: cuándo se entrega cada línea del pedido y cuánto. Igual que
    Requerimientos, sólo tiene sentido con un documento abierto, y toma del documento los
@@ -355,6 +366,28 @@
     private bool EsProforma => string.Equals(_codClaseOperacion, "PRFRM", StringComparison.OrdinalIgnoreCase);
     private bool EsOrdenCompra => string.Equals(_codClaseOperacion, "ORDCM", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>¿Se muestra la pestana Requerimientos? Los requerimientos originan compras (proformas y ordenes de compra, y cualquier otra clase):
+    /// las clases de VENTA, CTZBN (cotizaciones de venta) y PEDBN (pedidos de venta), no la llevan. Ver el script SQL 158 (opciones de menu de ventas).</summary>
+    /// <summary>Solo los PEDIDOS DE VENTA (PEDBN) llevan la mesa / unidad comercial (NUM_UNIDAD_COMERCIAL → COMERCIAL.UNIDADES_COMERCIALES), y solo se muestra: no se edita aquí (la fija el POS).</summary>
+    public static bool EsPedidoVenta(string? codClaseOperacion)
+        => string.Equals(codClaseOperacion?.Trim(), "PEDBN", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Texto de la sub unidad (casillero del locker): su descripcion ("B3"), el codigo si no hay descripcion, y vacio si el pedido no usa ninguna.</summary>
+    public static string TextoSubUnidad(short? codSubUnidad, string? desSubUnidad)
+        => !string.IsNullOrWhiteSpace(desSubUnidad) ? desSubUnidad.Trim() : codSubUnidad?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "";
+
+    /// <summary>Texto de la mesa: "5 - Mesa 5" si está en el catálogo, solo el número si no, y vacío si el pedido no tiene.</summary>
+    public static string TextoMesa(decimal? numUnidad, IReadOnlyDictionary<string, string>? mesas)
+    {
+        if (numUnidad is null) return "";
+        var clave = numUnidad.Value.ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+        return mesas is not null && mesas.TryGetValue(clave, out var texto) ? texto : clave;
+    }
+
+    public static bool MuestraRequerimientos(string? codClaseOperacion)
+        => !string.Equals(codClaseOperacion?.Trim(), "CTZBN", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(codClaseOperacion?.Trim(), "PEDBN", StringComparison.OrdinalIgnoreCase);
+
     // ── Atención de las órdenes de compra (la barra de la grilla) ─────────────────────────
     private Dictionary<(string Tipo, decimal Num), PedidoComercialAtencion> _atencion = new();
     private string? _atencionError;
@@ -375,7 +408,7 @@
             var url = $"{ApiRoutes.Comercial.PedidosComercialesAtencion}?codClaseOperacion={Uri.EscapeDataString(_codClaseOperacion!)}&codTipoOperacion={Uri.EscapeDataString(_codTipoOperacionSeleccionado)}";
             using var resp = await Http.GetAsync(url);
             KONSolutions.Shared.Common.ApiResponse<List<PedidoComercialAtencion>>? r = null;
-            try { r = await resp.Content.ReadFromJsonAsync<KONSolutions.Shared.Common.ApiResponse<List<PedidoComercialAtencion>>>(); } catch { }
+            try { r = await resp.Content.ReadFromJsonAsync<KONSolutions.Shared.Common.ApiResponse<List<PedidoComercialAtencion>>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
             if (resp.IsSuccessStatusCode && r is { Success: true })
                 _atencion = (r.Data ?? new()).ToDictionary(a => ((a.COD_TIPO_OPERACION ?? "").Trim(), a.NUM_PEDIDO_COMERCIAL), a => a);
             else
@@ -438,7 +471,7 @@
             var m = _reParametroClaseOperacion.Match(parametro);
             _codClaseOperacion = m.Success ? m.Groups[1].Value : parametro.Trim();
         }
-        catch { /* sin parámetro accesible, la grilla queda vacía hasta que se configure */ }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); /* sin parámetro accesible, la grilla queda vacía hasta que se configure */ }
     }
 
     /// <summary>Texto de la Dirección de Entrega. Lo resuelve el SP en
@@ -582,7 +615,21 @@
         Cambios.Suscribir("COMERCIAL.PEDIDOS_COMERCIALES", _onCambio);
     }
 
-    private async Task Load() { _items = string.IsNullOrWhiteSpace(_search) ? await Fetch() : await FetchSearch(_search); }
+    private bool EsVenta => EsPedidoVenta(_codClaseOperacion);
+    private Dictionary<string, string> _mesas = new();
+
+    private async Task CargarMesasAsync()
+    {
+        if (!EsVenta || _mesas.Count > 0) return;
+        try
+        {
+            var r = await Http.GetFromJsonAsync<KONSolutions.Shared.Common.ApiResponse<List<ComboboxItem>>>(ApiRoutes.Comercial.UnidadesComercialesCombobox);
+            _mesas = (r?.Data ?? new()).GroupBy(x => x.Id).ToDictionary(g => g.Key, g => $"{g.Key} - {g.First().Texto}");
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(PedidosComerciales), nameof(CargarMesasAsync)); }
+    }
+
+    private async Task Load() { await CargarMesasAsync(); _items = string.IsNullOrWhiteSpace(_search) ? await Fetch() : await FetchSearch(_search); }
 
     private async Task<List<PedidoComercial>> Fetch()
     {

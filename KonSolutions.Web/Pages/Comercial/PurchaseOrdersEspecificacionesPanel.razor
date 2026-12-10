@@ -1,0 +1,174 @@
+@using Modelo = KONSolutions.Shared.Models.Comercial.PoEspecificacion
+@using TreeListModel = KONSolutions.Shared.Models.Comercial.EspecificacionesItemsTecnicosTreeList
+@using System.Net.Http.Json
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+@*
+    Especificaciones técnicas de una purchase order (script 382) como TreeList: el árbol del cliente (su Registro de Especificaciones Técnicas Comerciales: especificaciones → ítems) con una casilla "Asignado" por ítem.
+    Marcar o desmarcar graba al instante (deja la PO con exactamente los ítems marcados). "+ Nuevo ítem" registra un ítem nuevo en la especificación seleccionada y lo asigna a la PO.
+*@
+<div data-panel="po-especificaciones">
+    <div class="d-flex align-center justify-space-between pa-3 flex-wrap gap-2" style="border-bottom:1px solid var(--line);">
+        <div>
+            <MudText Typo="Typo.h6">Especificaciones técnicas de la PO</MudText>
+            <MudText Class="mono" Style="opacity:.5;font-size:.78rem;color:var(--subtitulo-color,#6b6358);">
+                @if (string.IsNullOrEmpty(NumPurchaseOrder)) { <text>Sin purchase order seleccionada</text> }
+                else { <text>@NumPurchaseOrder · @_asignadas.Count ítem(s) · exclusivas del cliente</text> }
+            </MudText>
+        </div>
+        <div class="d-flex align-center gap-2">
+            <GridRefreshButton OnRefresh="CargarAsync" />
+        </div>
+    </div>
+
+    @if (string.IsNullOrEmpty(NumPurchaseOrder))
+    {
+        <MudText Class="pa-6 mono" Style="opacity:.4;">Selecciona una purchase order para ver sus especificaciones técnicas.</MudText>
+    }
+    else
+    {
+        <div class="d-flex align-center gap-3 px-3 py-2 flex-wrap" style="border-bottom:1px solid var(--line);">
+            @if (!ReadOnly)
+            {
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Disabled="@(_sel is null || _sel.COD_KEY_TYPE != "1" || _guardando)" OnClick="NuevoItemAsync" data-accion="nuevo-item-especificacion">+ Nuevo ítem</MudButton>
+                <MudText Typo="Typo.caption" Class="mono" Style="opacity:.6;">Marca los ítems que valen para esta PO. Para registrar un ítem nuevo, selecciona antes su especificación.</MudText>
+            }
+            <MudSpacer />
+            <MudSwitch T="bool" @bind-Value="_soloAsignados" Color="Color.Success" Size="Size.Small" Label="Solo asignados" />
+        </div>
+
+        @if (_cargando)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+        }
+        else if (RaicesVisibles.Count == 0)
+        {
+            <MudText Class="pa-6 mono" Style="opacity:.4;" data-vacio="po-especificaciones">@(_raices.Count == 0 ? "Este cliente no tiene especificaciones registradas en Registro de Especificaciones Técnicas Comerciales." : "Esta purchase order todavía no tiene especificaciones técnicas asignadas.")</MudText>
+        }
+        else
+        {
+            <style>
+                .tl-po-head, .tl-po-row { display:grid; grid-template-columns:minmax(260px,1fr) 100px 170px 90px; align-items:center; gap:8px; padding:4px 8px; }
+                .tl-po-head { background:var(--grilla-cab-back, #16405f); color:var(--grilla-cab-fore, #fff); font-size:.72rem; font-weight:700; text-transform:uppercase; letter-spacing:.04em; }
+                .tl-po-row { border-bottom:1px solid var(--line); } .tl-po-row:hover { background:color-mix(in srgb, var(--ink,#16212e) 6%, transparent); } .tl-po-sel { background:color-mix(in srgb, var(--boton-backcolor,#2d7fc1) 18%, transparent); }
+            </style>
+            <div class="tl-po-head"><div>Descripción</div><div>Color</div><div>Tipo</div><div style="text-align:center;">Asignado</div></div>
+            @foreach (var raiz in RaicesVisibles)
+            {
+                <NodoPoEspecificaciones Nodo="raiz" Nivel="0" NodoActual="_sel" Asignados="_claves" SoloAsignados="_soloAsignados" ReadOnly="ReadOnly" OnSeleccionar="@(n => _sel = n)" OnAlternar="AlternarAsync" />
+            }
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public decimal CodEntidad { get; set; }
+    [Parameter] public string? NumPurchaseOrder { get; set; }
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public string? CodAplicacion { get; set; }
+    [Parameter] public string? CodOpcionAplicacion { get; set; }
+
+    private static readonly System.Globalization.CultureInfo Inv = System.Globalization.CultureInfo.InvariantCulture;
+    private List<Modelo> _asignadas = new();
+    private List<TreeListModel> _raices = new();
+    private TreeListModel? _sel;
+    private string? _clave;
+    private bool _cargando, _guardando, _soloAsignados;
+    private HashSet<string> _claves = new();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var clave = $"{CodEntidad}|{NumPurchaseOrder}";
+        if (clave == _clave) return;
+        _clave = clave;
+        await CargarAsync();
+    }
+
+    /// <summary>Con "Solo asignados": solo las ramas que tienen algún ítem asignado a la PO.</summary>
+    private List<TreeListModel> RaicesVisibles => !_soloAsignados ? _raices : _raices.Where(TieneAsignado).ToList();
+    private bool TieneAsignado(TreeListModel n) => (n.COD_KEY_TYPE == "2" && _claves.Contains($"{n.COD_EP}:{n.COD_ITEM}")) || n.Hijos.Any(TieneAsignado);
+
+    /// <summary>El árbol del cliente: raíces = especificaciones; hijos = sus ítems y las especificaciones hijas (como en Registro de Especificaciones Técnicas Comerciales).</summary>
+    private async Task CargarArbolClienteAsync()
+    {
+        _raices = new();
+        if (CodEntidad <= 0) return;
+        var items = await Http.SafeGetAsync<List<TreeListModel>>($"{ApiRoutes.Ingenieria.EspecificacionesItemsTecnicosTreelist}?codEntidad={CodEntidad.ToString(Inv)}") ?? new();
+        foreach (var it in items) it.Hijos = new();
+        var porCodigo = items.GroupBy(x => x.COD_KEY).ToDictionary(g => g.Key, g => g.First());
+        var raices = new List<TreeListModel>();
+        foreach (var it in items)
+        {
+            if (!string.IsNullOrEmpty(it.COD_KEY_FATHER) && porCodigo.TryGetValue(it.COD_KEY_FATHER, out var padre) && padre != it) padre.Hijos.Add(it);
+            else raices.Add(it);
+        }
+        // la entidad misma (nodo raíz tipo "Entidad") no es una especificación: se muestran sus especificaciones
+        _raices = raices.SelectMany(r => r.COD_KEY_TYPE is "1" or "2" ? new List<TreeListModel> { r } : r.Hijos).OrderBy(r => r.NUM_ORDEN_PRESENTACION ?? int.MaxValue).ToList();
+        foreach (var it in items) it.Hijos = it.Hijos.OrderBy(h => h.NUM_ORDEN_PRESENTACION ?? int.MaxValue).ToList();
+    }
+
+    private static IEnumerable<TreeListModel> Descendientes(IEnumerable<TreeListModel> nodos) => nodos.SelectMany(n => new[] { n }.Concat(Descendientes(n.Hijos)));
+    private HashSet<string> ClavesDeItems() => Descendientes(_raices).Where(n => n.COD_KEY_TYPE == "2").Select(n => $"{n.COD_EP}:{n.COD_ITEM}").ToHashSet();
+
+    public async Task CargarAsync()
+    {
+        _sel = null; _asignadas = new(); _claves = new();
+        if (string.IsNullOrEmpty(NumPurchaseOrder) || CodEntidad <= 0) { _raices = new(); return; }
+        _cargando = true;
+        try
+        {
+            await CargarArbolClienteAsync();
+            _asignadas = await Http.SafeGetAsync<List<Modelo>>($"{ApiRoutes.Comercial.EntidadesPurchaseOrdersEspecificaciones}?codEntidad={CodEntidad.ToString(Inv)}&numPurchaseOrder={Uri.EscapeDataString(NumPurchaseOrder)}") ?? new();
+            _claves = _asignadas.Select(a => $"{a.COD_ESPECIFICACION_TECNICA}:{a.COD_ITEM_TECNICO}").ToHashSet();
+        }
+        finally { _cargando = false; }
+    }
+
+    /// <summary>Deja la PO con exactamente la lista dada (script 382) y recarga el árbol.</summary>
+    private async Task GuardarAsync(IEnumerable<(string E, int I)> lista)
+    {
+        _guardando = true;
+        try
+        {
+            var resp = await Http.PostAsJsonAsync(ApiRoutes.Comercial.EntidadesPurchaseOrdersEspecificaciones,
+                new { COD_ENTIDAD = CodEntidad, NUM_PURCHASE_ORDER = NumPurchaseOrder, ITEMS = lista.Select(x => new { x.E, x.I }).ToList() });
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PurchaseOrdersEspecificacionesPanel), nameof(GuardarAsync)); await CargarAsync(); return; }
+            await CargarAsync();
+        }
+        catch (HttpRequestException ex)
+        {
+            await DialogService.ShowMessageBox("No se pudo guardar", $"No hubo respuesta de la API ({ex.Message}). Verifica que la API esté en ejecución y actualizada con la entrega 517, y vuelve a intentar.", yesText: "Aceptar");
+            await CargarAsync();
+        }
+        finally { _guardando = false; }
+    }
+
+    private IEnumerable<(string E, int I)> Actuales() => _asignadas.Where(a => a.COD_ITEM_TECNICO.HasValue).Select(a => (a.COD_ESPECIFICACION_TECNICA, a.COD_ITEM_TECNICO!.Value));
+
+    /// <summary>Marcar o desmarcar un ítem: se asigna o se quita de la PO al instante.</summary>
+    private async Task AlternarAsync((TreeListModel Nodo, bool Asignar) x)
+    {
+        if (_guardando || x.Nodo.COD_KEY_TYPE != "2" || string.IsNullOrEmpty(x.Nodo.COD_EP) || !int.TryParse(x.Nodo.COD_ITEM, out var it)) return;
+        var lista = Actuales().Where(a => !(a.E == x.Nodo.COD_EP && a.I == it)).ToList();
+        if (x.Asignar) lista.Add((x.Nodo.COD_EP!, it));
+        await GuardarAsync(lista);
+    }
+
+    /// <summary>Registra un ítem nuevo en la especificación seleccionada del árbol (mismo diálogo del Registro de Especificaciones Técnicas Comerciales) y lo asigna a la PO.</summary>
+    private async Task NuevoItemAsync()
+    {
+        if (_sel is null || _sel.COD_KEY_TYPE != "1") return;
+        var antes = ClavesDeItems();
+        var dlg = await DialogService.ShowAsync<EspecificacionesItemsTecnicosDialog>("Nuevo ítem técnico",
+            new DialogParameters { ["Item"] = _sel, ["CodEntidad"] = CodEntidad, ["Modo"] = CrudModo.Create, ["CodAplicacion"] = CodAplicacion, ["CodOpcionAplicacion"] = CodOpcionAplicacion },
+            new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Medium, FullWidth = true });
+        var r = await dlg.Result;
+        if (r is null || r.Canceled) return;
+        await CargarArbolClienteAsync();
+        var nuevos = ClavesDeItems().Except(antes).Select(k => k.Split(':')).Where(p => p.Length == 2 && int.TryParse(p[1], out _)).Select(p => (p[0], int.Parse(p[1]))).ToList();
+        if (nuevos.Count > 0) await GuardarAsync(Actuales().Concat(nuevos).Distinct());
+    }
+}

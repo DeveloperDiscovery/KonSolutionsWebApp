@@ -1,0 +1,262 @@
+@typeparam T
+@*
+    GridTabla.razor
+    --------------------------------------------------------------------------
+    La grilla estándar del sistema, definida por columnas. Hace sola lo que cada pantalla repetía a mano:
+      · orden por columna (por el VALOR de la clave, no por el texto: 9 va antes que 10, 09/12 después de 28/08),
+      · filtro tipo Excel en cascada (cada columna ofrece los valores que dejan los filtros de las OTRAS),
+      · el encabezado con su flecha de orden y su filtro, el ancho y la alineación,
+      · el redimensionado (data-resizable-grid), selección múltiple, paginador y mensaje de vacío.
+    La pantalla solo declara las columnas y, si las necesita, las acciones por fila:
+
+      <GridTabla T="Estado" Items="_estados" Columnas="_columnas" Clave="tipos-estados-hija">
+          <Acciones>…botones de la fila…</Acciones>
+      </GridTabla>
+
+    Para el botón "limpiar filtros" de la cabecera de la pantalla: OnCambioFiltros avisa si hay filtros y LimpiarFiltros() los quita (con @ref).
+*@
+
+<div @attributes="AtributosContenedor">
+    <MudDataGrid T="T" Items="_visibles" Dense="@Dense" Hover="true" Striped="true" Height="@Altura" FixedHeader="true"
+                 MultiSelection="@MultiSelection" SelectedItems="@SelectedItems" SelectedItemsChanged="@SelectedItemsChanged"
+                 SelectOnRowClick="false" RowClick="@RowClick" RowClassFunc="@RowClassFunc" RowStyleFunc="@RowStyleFunc" RowsPerPage="@RowsPerPage">
+        <Columns>
+            @if (MultiSelection)
+            {
+                <SelectColumn T="T" />
+            }
+            @for (var i = 0; i < Columnas.Count; i++)
+            {
+                var idx = i;
+                var col = Columnas[idx];
+                <TemplateColumn Sortable="false" Title="@col.Titulo" Width="@col.Ancho"
+                                CellStyle="@EstiloAlineacion(col)" HeaderStyle="@EstiloAlineacion(col)" FooterStyle="@EstiloAlineacion(col)" FooterTemplate="@PieDe(idx)">
+                    <HeaderTemplate>
+                        <div class="d-flex align-center gap-1" data-columna="@idx">
+                            @if (col.Ordenable)
+                            {
+                                <EncabezadoOrdenable Texto="@(col.Titulo ?? "")" Campo="@col.Campo" Activo="@(_ordenColumna == idx)" Ascendente="_ordenAscendente" OnClick="@(() => AlternarOrden(idx))" />
+                            }
+                            else
+                            {
+                                <span class="eo-titulo" style="white-space:nowrap;" data-sin-orden="1">@(col.Titulo ?? col.Campo)</span>
+                            }
+                            @if (col.Filtrable)
+                            {
+                                <FiltroExcelColumna T="T" ItemsBase="@Base(idx)" ValorDe="@(x => col.Texto(x) ?? "")"
+                                                    ValoresActivos="_filtros.GetValueOrDefault(idx)" ValoresActivosChanged="@(v => AplicarFiltro(idx, v))" />
+                            }
+                        </div>
+                    </HeaderTemplate>
+                    <CellTemplate>
+                        @if (col.Celda is not null) { @col.Celda(context.Item) } else { @col.Texto(context.Item) }
+                    </CellTemplate>
+                </TemplateColumn>
+            }
+            @if (Acciones is not null)
+            {
+                <TemplateColumn Title="Acciones" Sortable="false">
+                    <CellTemplate>@Acciones(context.Item)</CellTemplate>
+                </TemplateColumn>
+            }
+        </Columns>
+        <NoRecordsContent>
+            <MudText Class="pa-4 mono" Style="opacity:.5;" data-vacio="grilla">@(HayFiltros ? "Ningún registro coincide con los filtros." : TextoVacio)</MudText>
+        </NoRecordsContent>
+        <PagerContent><MudDataGridPager T="T" /></PagerContent>
+    </MudDataGrid>
+    @if (!string.IsNullOrEmpty(Clave)) { <div class="grid-resize-handle"></div> }
+</div>
+
+@code {
+    /// <summary>Hay columnas con total: la grilla lleva su PIE con los totales (de las filas que se ven) y la palabra TOTAL en la primera columna que no tiene el suyo.</summary>
+    /// <summary>El pie de la columna: solo si la grilla tiene alguna columna con total (si no, MudBlazor no dibuja pie).</summary>
+    private RenderFragment<FooterContext<T>>? PieDe(int idx)
+        => HayTotales ? (_ => (RenderFragment)(b => { b.OpenElement(0, "span"); b.AddAttribute(1, "data-total-columna", idx.ToString()); b.AddAttribute(2, "style", "font-weight:700;white-space:nowrap;"); b.AddContent(3, TextoTotal(idx)); b.CloseElement(); })) : null;
+    private bool HayTotales => Columnas.Any(c => c.Total is not null);
+    private string? TextoTotal(int idx)
+    {
+        var col = Columnas[idx];
+        if (col.Total is not null) return col.Total(_visibles.ToList());
+        return idx == Columnas.Select((c, i) => (c, i)).First(x => x.c.Total is null).i ? "TOTAL" : null;
+    }
+    /// <summary>Todos los registros (la grilla filtra y ordena por su cuenta).</summary>
+    [Parameter] public IEnumerable<T> Items { get; set; } = Array.Empty<T>();
+    [Parameter, EditorRequired] public IReadOnlyList<GridColumna<T>> Columnas { get; set; } = Array.Empty<GridColumna<T>>();
+    /// <summary>Clave del redimensionado (data-resizable-grid); sin ella la grilla no se redimensiona.</summary>
+    [Parameter] public string? Clave { get; set; }
+    /// <summary>Alto inicial de la grilla en px (data-default-height): el usuario puede cambiarlo y se recuerda.</summary>
+    [Parameter] public string? AltoPorDefecto { get; set; }
+    [Parameter] public string Altura { get; set; } = "100%";
+    [Parameter] public bool Dense { get; set; } = true;
+    [Parameter] public int RowsPerPage { get; set; } = 10;
+    [Parameter] public string TextoVacio { get; set; } = "No hay registros.";
+    /// <summary>Última columna con los botones de la fila.</summary>
+    [Parameter] public RenderFragment<T>? Acciones { get; set; }
+    [Parameter] public bool MultiSelection { get; set; }
+    [Parameter] public HashSet<T>? SelectedItems { get; set; }
+    [Parameter] public EventCallback<HashSet<T>> SelectedItemsChanged { get; set; }
+    [Parameter] public EventCallback<DataGridRowClickEventArgs<T>> RowClick { get; set; }
+    [Parameter] public Func<T, int, string>? RowClassFunc { get; set; }
+    /// <summary>Estilo de la fila (por ejemplo el color del estado).</summary>
+    [Parameter] public Func<T, int, string>? RowStyleFunc { get; set; }
+    /// <summary>Avisa (true/false) cada vez que cambia si hay algún filtro activo.</summary>
+    [Parameter] public EventCallback<bool> OnCambioFiltros { get; set; }
+
+    private readonly Dictionary<int, HashSet<string>?> _filtros = new();
+    private int? _ordenColumna;
+    private bool _ordenAscendente = true;
+    private List<T> _visibles = new();
+
+    public bool HayFiltros => _filtros.Any(f => f.Value is not null);
+    /// <summary>Lo que se ve ahora (filtrado y ordenado), sin paginar.</summary>
+    public IReadOnlyList<T> Visibles => _visibles;
+    public (int? Columna, bool Ascendente) Orden => (_ordenColumna, _ordenAscendente);
+
+    private Dictionary<string, object> AtributosContenedor => string.IsNullOrEmpty(Clave)
+        ? (Atributos is null ? new() { ["style"] = "position:relative;" } : new(Atributos) { ["style"] = "position:relative;" })
+        : AtributosConClave();
+
+    /// <summary>Atributos extra del contenedor (p. ej. data-grilla="anticipos-aplicados", que usan las pruebas y los estilos de cada pantalla).</summary>
+    [Parameter(CaptureUnmatchedValues = true)] public Dictionary<string, object>? Atributos { get; set; }
+
+    private Dictionary<string, object> AtributosConClave()
+    {
+        var a = new Dictionary<string, object> { ["data-resizable-grid"] = Clave!, ["style"] = "position:relative;" };
+        if (!string.IsNullOrEmpty(AltoPorDefecto)) a["data-default-height"] = AltoPorDefecto;
+        if (Atributos is not null) foreach (var (k, v) in Atributos) a[k] = v;
+        return a;
+    }
+
+    // ── Orden y filtros guardados en la BD (por usuario) ───────────────────────
+    // Se identifican las columnas por su título/campo y no por su posición, así un cambio de columnas no aplica un orden o un filtro a otra.
+    [Inject] private IServiceProvider Servicios { get; set; } = default!;
+    private GrillaLayoutService? _layout;
+    private bool _estadoRestaurado;
+    private bool _avisarFiltrosRestaurados;
+
+    private sealed class EstadoGuardado
+    {
+        public string? Orden { get; set; }
+        public bool Asc { get; set; } = true;
+        public Dictionary<string, List<string>> Filtros { get; set; } = new();
+    }
+
+    private string? ClaveEstado => string.IsNullOrEmpty(Clave) ? null : GrillaLayoutService.PrefijoEstado + Clave;
+    private string IdColumna(int i) => Columnas[i].Titulo ?? Columnas[i].Campo ?? i.ToString();
+
+    private void RestaurarEstado()
+    {
+        if (_estadoRestaurado || Columnas.Count == 0) return;
+        _estadoRestaurado = true;
+        _layout = Servicios.GetService(typeof(GrillaLayoutService)) as GrillaLayoutService;
+        if (ClaveEstado is not { } clave || _layout?.Obtener(clave) is not { } json) return;
+        try
+        {
+            var e = System.Text.Json.JsonSerializer.Deserialize<EstadoGuardado>(json);
+            if (e is null) return;
+            var ids = Enumerable.Range(0, Columnas.Count).ToDictionary(IdColumna, i => i);
+            if (e.Orden is not null && ids.TryGetValue(e.Orden, out var o)) { _ordenColumna = o; _ordenAscendente = e.Asc; }
+            foreach (var (id, valores) in e.Filtros)
+                if (ids.TryGetValue(id, out var idx)) _filtros[idx] = new HashSet<string>(valores);
+            _avisarFiltrosRestaurados = HayFiltros;        }
+        catch (System.Text.Json.JsonException) { /* layout viejo o dañado: se ignora y la grilla arranca limpia */ }
+    }
+
+    private async Task GuardarEstadoAsync()
+    {
+        if (ClaveEstado is not { } clave || _layout is null) return;
+        var e = new EstadoGuardado { Asc = _ordenAscendente };
+        if (_ordenColumna is { } o && o < Columnas.Count) e.Orden = IdColumna(o);
+        foreach (var (idx, valores) in _filtros)
+            if (valores is not null && idx < Columnas.Count) e.Filtros[IdColumna(idx)] = valores.ToList();
+        var sinCambios = e.Orden is null && e.Asc && e.Filtros.Count == 0;
+        await _layout.GuardarAsync(clave, sinCambios ? null : System.Text.Json.JsonSerializer.Serialize(e));
+    }
+
+    protected override void OnParametersSet() { RestaurarEstado(); Recalcular(); }
+
+    /// <summary>Si volvieron filtros guardados, la pantalla debe enterarse para habilitar su botón «limpiar filtros».</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_avisarFiltrosRestaurados) return;
+        _avisarFiltrosRestaurados = false;
+        await OnCambioFiltros.InvokeAsync(true);
+    }
+
+    private void Recalcular() => _visibles = Ordenar(Filtrar(Items as IList<T> ?? Items.ToList(), excluir: -1));
+
+    /// <summary>Los registros que dejan los filtros de todas las columnas menos <paramref name="excluir"/> (-1 = ninguna).</summary>
+    private List<T> Filtrar(IList<T> origen, int excluir)
+    {
+        // Sin filtros activos no hay nada que recorrer (el caso normal) y cada encabezado pide su base en CADA redibujado.
+        if (!_filtros.Any(f => f.Key != excluir && f.Value is not null)) return origen as List<T> ?? origen.ToList();
+        IEnumerable<T> q = origen;
+        foreach (var (idx, valores) in _filtros)
+        {
+            if (idx == excluir || valores is null || idx >= Columnas.Count) continue;
+            var col = Columnas[idx];
+            q = q.Where(x => valores.Contains(col.Texto(x) ?? ""));
+        }
+        return q.ToList();
+    }
+
+    private IReadOnlyList<T> Base(int columna) => Filtrar(Items as IList<T> ?? Items.ToList(), columna);
+
+    private List<T> Ordenar(List<T> items)
+    {
+        if (_ordenColumna is not { } idx || idx >= Columnas.Count) return items;
+        var col = Columnas[idx];
+        object? Clave(T x) => col.Orden is not null ? col.Orden(x) : col.Texto(x);
+        return (_ordenAscendente ? items.OrderBy(Clave, ComparadorClaves.Instancia) : items.OrderByDescending(Clave, ComparadorClaves.Instancia)).ToList();
+    }
+
+    private async Task AlternarOrden(int idx)
+    {
+        if (_ordenColumna == idx) _ordenAscendente = !_ordenAscendente;
+        else { _ordenColumna = idx; _ordenAscendente = true; }
+        Recalcular();
+        await GuardarEstadoAsync();
+    }
+
+    private async Task AplicarFiltro(int idx, HashSet<string>? valores)
+    {
+        _filtros[idx] = valores;
+        Recalcular();
+        await GuardarEstadoAsync();
+        await OnCambioFiltros.InvokeAsync(HayFiltros);
+    }
+
+    /// <summary>Quita todos los filtros (el orden se conserva).</summary>
+    public async Task LimpiarFiltros()
+    {
+        foreach (var k in _filtros.Keys.ToList()) _filtros[k] = null;
+        Recalcular();
+        await GuardarEstadoAsync();
+        await OnCambioFiltros.InvokeAsync(false);
+        StateHasChanged();
+    }
+
+    private static string EstiloAlineacion(GridColumna<T> c) => c.AlineacionEfectiva switch
+    {
+        GridAlineacion.Centro => "text-align:center;",
+        GridAlineacion.Derecha => "text-align:right;",
+        _ => "text-align:left;"
+    };
+
+    /// <summary>Ordena por el valor real: nulos primero, números y fechas por su magnitud, el resto por texto sin distinguir mayúsculas.</summary>
+    private sealed class ComparadorClaves : IComparer<object?>
+    {
+        public static readonly ComparadorClaves Instancia = new();
+        public int Compare(object? a, object? b)
+        {
+            if (a is null) return b is null ? 0 : -1;
+            if (b is null) return 1;
+            if (a is string sa && b is string sb) return string.Compare(sa, sb, StringComparison.CurrentCultureIgnoreCase);
+            if (a.GetType() == b.GetType() && a is IComparable ca) return ca.CompareTo(b);
+            if (IsNumero(a) && IsNumero(b)) return Convert.ToDecimal(a).CompareTo(Convert.ToDecimal(b));
+            return string.Compare(a.ToString(), b.ToString(), StringComparison.CurrentCultureIgnoreCase);
+        }
+        private static bool IsNumero(object o) => o is sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal;
+    }
+}

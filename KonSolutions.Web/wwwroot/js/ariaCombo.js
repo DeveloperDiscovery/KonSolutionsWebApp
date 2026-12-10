@@ -62,7 +62,7 @@ window.ariaCombo = {
     // la lista se veía "incompleta" (recortada en el borde del contenedor) aunque Items
     // tuviera todos los registros — no era un problema de datos, sino de recorte visual.
     posicionar(root, listEl) {
-        if (!root || !listEl) return;
+        if (!root || !listEl || !listEl.style || typeof root.querySelector !== 'function') return;
 
         const box = root.querySelector('.aria-combo-box');
         if (!box) return;

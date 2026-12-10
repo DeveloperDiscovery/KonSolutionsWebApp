@@ -1,0 +1,84 @@
+@using KONSolutions.Shared.Models.Comercial
+@using KONSolutions.Shared.Common
+@using System.Net.Http.Json
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+@inject KONSolutions.Web.Services.ConfigService ConfigSvc
+
+@* Los pedidos de venta que se pueden asociar al comprobante: del mismo cliente, no anulados y con algo por facturar. Se pueden asociar varios: cada «Asociar» lo quita de la lista y el diálogo
+   sigue abierto (mismo esquema que «Asociar órdenes» del Registro de Compras). *@
+<MudDialog>
+    <TitleContent><MudText Typo="Typo.h6">Asociar pedidos de venta</MudText></TitleContent>
+    <DialogContent>
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3" data-aviso="pedidos">
+            Se ofrecen los pedidos del cliente del comprobante que no están anulados y todavía tienen cantidades por facturar.
+        </MudAlert>
+        <GridTabla T="ComercialRegistroVentaPedido" Items="_items" Columnas="_columnas" Clave="comercial-registro-venta-pedidos-dialog" Altura="360px" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica" TextoVacio="@TextoVacioPedidos">
+        </GridTabla>
+        <MudStack Row="true" Justify="Justify.FlexEnd" Spacing="2" Class="mt-3">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Cerrar" data-accion="cerrar">Cerrar</MudButton>
+        </MudStack>
+    </DialogContent>
+</MudDialog>
+
+@code {
+    private string TextoVacioPedidos => _cargado ? "No hay pedidos para asociar." : "Cargando…";
+    private IReadOnlyList<GridColumna<ComercialRegistroVentaPedido>>? _columnasCache;
+    private IReadOnlyList<GridColumna<ComercialRegistroVentaPedido>> _columnas => _columnasCache ??= new List<GridColumna<ComercialRegistroVentaPedido>>
+    {
+            new() { Titulo = "Pedido", Ordenable = false, Filtrable = false, Celda = c => @<text><span class="mono">@c.NUM_PEDIDO_COMERCIAL.ToString("0")</span></text> },
+            new() { Titulo = "Tipo", Texto = x => Convert.ToString(x.DES_TIPO_OPERACION) ?? "", Orden = x => x.DES_TIPO_OPERACION },
+            new() { Titulo = "Descripción", Texto = x => Convert.ToString(x.DES_PEDIDO_COMERCIAL) ?? "", Orden = x => x.DES_PEDIDO_COMERCIAL },
+            new() { Titulo = "Fecha", Ordenable = false, Filtrable = false, Celda = c => @<text>@c.FEC_PEDIDO?.ToString("dd/MM/yyyy")</text> },
+            new() { Titulo = "Moneda", Texto = x => Convert.ToString(x.COD_MONEDA) ?? "", Orden = x => x.COD_MONEDA },
+            new() { Titulo = "Total", Ordenable = false, Filtrable = false, Celda = c => @<text>@c.VAL_TOTAL?.ToString("N2")</text>, Alineacion = GridAlineacion.Derecha },
+            new() { Titulo = "Estado", Texto = x => Convert.ToString(x.DES_ESTADO) ?? "", Orden = x => x.DES_ESTADO, Celda = c => @<text><EstadoChip Estado="@c.DES_ESTADO" BackColor="@c.DES_BACKCOLOR" ForeColor="@c.DES_FORECOLOR" /></text> },
+            new() { Titulo = "", Ordenable = false, Filtrable = false, Celda = c => @<text>@{ var it = c; }
+                        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_saving" OnClick="@(() => Asociar(it))" data-accion="asociar" data-pedido="@it.NUM_PEDIDO_COMERCIAL.ToString("0")">Asociar</MudButton></text> },
+    };
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter, EditorRequired] public decimal NumRegistro { get; set; }
+
+    private List<ComercialRegistroVentaPedido> _items = new();
+    private bool _cargado, _saving, _cambio;
+
+    protected override async Task OnInitializedAsync() => await Cargar();
+
+    private async Task Cargar()
+    {
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<ComercialRegistroVentaPedido>>>($"{ApiRoutes.Comercial.RegistroVentas}/{NumRegistro:0}/pedidos/disponibles");
+            _items = r?.Data ?? new();
+        }
+        catch (Exception ex)
+        {
+            await ErrorLog.LogAsync(ex, nameof(ComercialRegistroVentaPedidosDialog), nameof(Cargar));
+            await ErrorDialogHelper.MostrarAvisoAsync("No se pudieron cargar los pedidos. Ver detalle en el log de errores.", DialogService, nameof(ComercialRegistroVentaPedidosDialog));
+            _items = new();
+        }
+        _cargado = true;
+    }
+
+    private async Task Asociar(ComercialRegistroVentaPedido p)
+    {
+        _saving = true;
+        try
+        {
+            var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Comercial.RegistroVentas}/{NumRegistro:0}/pedidos",
+                new ComercialRegistroVentaPedidoAsociar { COD_CLASE_OPERACION = p.COD_CLASE_OPERACION, COD_TIPO_OPERACION = p.COD_TIPO_OPERACION, NUM_PEDIDO_COMERCIAL = p.NUM_PEDIDO_COMERCIAL });
+            if (resp.IsSuccessStatusCode)
+            {
+                _cambio = true;
+                _items = _items.Where(x => !(x.COD_TIPO_OPERACION == p.COD_TIPO_OPERACION && x.NUM_PEDIDO_COMERCIAL == p.NUM_PEDIDO_COMERCIAL)).ToList();
+                Snackbar.Add($"Pedido {p.NUM_PEDIDO_COMERCIAL:0} asociado.", Severity.Success);
+            }
+            else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(ComercialRegistroVentaPedidosDialog), nameof(Asociar), "No se pudo asociar el pedido");
+        }
+        finally { _saving = false; }
+    }
+
+    private void Cerrar() => MudDialog.Close(DialogResult.Ok(_cambio));
+}

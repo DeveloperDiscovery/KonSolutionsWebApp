@@ -1,0 +1,261 @@
+@page "/comercial/cotizaciones-costeadas"
+@attribute [Authorize]
+@using System.Globalization
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Comercial
+@inject HttpClient Http
+@inject ConfigService ConfigSvc
+
+@*
+    Cotización individual (costeada) de una prenda de exportación (script 369): costos por agrupador en tres bases (promedio de planta, reposición y mercado), mano de obra formulada
+    (costo mensual de confección y corte / capacidad de planta), gastos de exportación por tramo y precio de venta FOB o CIF. Los totales se calculan aquí al instante y el servidor los recalcula al guardar.
+*@
+<PageTitle>Cotizaciones costeadas · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<style>
+    .cc { --dv-line:var(--line,#dde3ea); --dv-muted:color-mix(in srgb, var(--ink,#16212e) 60%, transparent); --dv-grid:color-mix(in srgb, var(--ink,#16212e) 10%, transparent); }
+    .cc-panel { border:1px solid var(--dv-line); border-radius:8px; overflow:hidden; margin-bottom:12px; }
+    .cc-panel > h3 { margin:0; background:#16405f; color:#fff; font-size:.9rem; padding:7px 12px; display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+    .cc-body { padding:10px 12px; background:var(--dv-grid); }
+    .cc-fila { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-start; }
+    .cc-w { min-width:0; } .cc-w > .mud-input-control, .cc-w .mud-input-control-input-container, .cc-w .mud-input.mud-input-outlined, .cc-w .mud-picker { width:100%; }
+    .cc-fila .mud-input-control, .cc-fila .aria-combo { margin-top:0 !important; margin-bottom:0 !important; }
+    .cc-fila .mud-input-control, .cc-fila .mud-picker { height:51.25px !important; } .cc-fila .mud-input.mud-input-outlined { height:51.25px !important; box-sizing:border-box; }
+    .cc-seg { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+    .cc-btn { border:1px solid #16405f; background:#16405f; color:#fff; border-radius:6px; padding:6px 14px; font:inherit; font-size:13px; cursor:pointer; }
+    .cc-btn.sec { background:var(--paper,#fff); color:#16405f; } .cc-btn[aria-pressed="false"] { background:var(--paper,#fff); color:#16405f; } .cc-btn[disabled] { opacity:.5; cursor:default; }
+    .cc table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; } .cc th { background:#16405f; color:#fff; font-size:11px; letter-spacing:.05em; text-transform:uppercase; padding:6px 8px; text-align:left; white-space:nowrap; }
+    .cc td { padding:4px 8px; border-bottom:1px solid var(--dv-line); white-space:nowrap; } .cc td.n, .cc th.n { text-align:right; } .cc tr.tot td { background:#16405f; color:#fff; font-weight:700; } .cc td.sel { background:color-mix(in srgb, #b8860b 16%, transparent); }
+    .cc tr.grp td { background:color-mix(in srgb, #16405f 18%, transparent); font-weight:700; }
+    .cc input.in { font:inherit; font-size:13px; border:1px solid var(--dv-line); border-radius:4px; padding:3px 6px; background:var(--paper,#fff); color:inherit; width:100%; min-width:0; } .cc input.in.num { text-align:right; width:92px; }
+    .cc select.in { font:inherit; font-size:13px; border:1px solid var(--dv-line); border-radius:4px; padding:3px 6px; background:var(--paper,#fff); color:inherit; }
+    .cc-sum .r { display:flex; justify-content:space-between; gap:10px; padding:6px 12px; border-bottom:1px solid var(--dv-line); } .cc-sum .r.k { background:color-mix(in srgb, #16405f 18%, transparent); font-weight:800; } .cc-sum .r.big { background:#e2f3e9; color:#1f7a4d; font-weight:800; font-size:1.1rem; }
+    .cc-formula { margin:8px 0 0; border:1px dashed #b8860b; border-radius:6px; padding:8px 10px; font-size:.82rem; }
+    .cc-cols { display:grid; grid-template-columns:minmax(0,1fr) 320px; gap:12px; align-items:start; } @@media (max-width:980px) { .cc-cols { grid-template-columns:1fr; } }
+    .cc-scroll { overflow-x:auto; }
+</style>
+
+<div class="cc">
+<div class="d-flex align-center gap-3 mb-3 grid-header-compacto">
+    <div class="grid-header-titulo">
+        <TituloPagina Fallback="Cotizaciones costeadas" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        <MudText Class="mono" Style="opacity:.5;font-size:.82rem;color:var(--subtitulo-color,#6b6358);">Schema COMERCIAL · @_lista.Count cotizaciones</MudText>
+    </div>
+    <div class="grid-header-divider"></div>
+    <div class="d-flex gap-2">
+        <GridRefreshButton OnRefresh="CargarAsync" />
+        <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Header" OnAccion="OnAccionHeader" />
+    </div>
+</div>
+@if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2" data-error="cc">@_error</MudAlert> }
+@if (!string.IsNullOrEmpty(_ok)) { <MudAlert Severity="Severity.Success" Dense="true" Class="mb-2" data-ok="cc">@_ok</MudAlert> }
+@if (_cargando) { <MudProgressLinear Indeterminate="true" /> }
+
+<MudTabs @bind-ActivePanelIndex="_pestanaPrincipal" Elevation="0" Rounded="false" KeepPanelsAlive="true" PanelClass="pt-2" data-tabs="cotizaciones">
+<MudTabPanel Text="Cotizaciones" Disabled="@(_f is not null)" data-tab="lista">
+    <MudPaper Elevation="0" Style="border:1px solid var(--line);" data-panel="lista">
+        <GridTabla T="CotCostListado" Items="_lista" Columnas="_columnas" Clave="cotizaciones-costeadas" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica" TextoVacio="Todavía no hay cotizaciones costeadas."
+                   RowClick="@(a => AbrirAsync(a.Item.NUM_COTIZACION_COSTEADA, false))" RowStyleFunc="@((r, i) => "cursor:pointer;")">
+            <Acciones Context="item">
+                <div @onclick:stopPropagation="true">
+                    <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Grilla" OnAccion="@(b => OnAccionGrilla(item, b))" Fila="@item" />
+                </div>
+            </Acciones>
+        </GridTabla>
+    </MudPaper>
+</MudTabPanel>
+@if (_f is not null)
+{
+<MudTabPanel Text="@(_f.NUM_COTIZACION_COSTEADA is null ? "Nueva cotización" : (_f.DES_NUMERO ?? "Cotización"))" data-tab="ficha">
+    <div class="d-flex align-center gap-2 mb-2" style="flex-wrap:wrap;">
+        <b style="font-size:1.15rem;">Cotización individual · Prenda de exportación</b>
+        <span data-estado="@Alias"><EstadoChip Estado="@(_f.DES_ESTADO ?? "En edición")" BackColor="@_f.DES_BACKCOLOR" ForeColor="@_f.DES_FORECOLOR" /></span>
+        <span style="flex:1;"></span>
+        <button type="button" class="cc-btn sec" @onclick="CerrarFicha" data-accion="volver">Volver a la lista</button>
+    </div>
+
+    <div class="cc-cols">
+    <div style="min-width:0;">
+        <div class="cc-panel"><h3>Datos generales</h3><div class="cc-body"><div class="cc-fila">
+            <AriaCombo TItem="ComboboxItem" Items="_c.Clientes" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@(_f.COD_ENTIDAD?.ToString("0"))" ValueChanged="@(v => { var nuevo = decimal.TryParse(v, out var d) ? d : (decimal?)null; if (nuevo != _f.COD_ENTIDAD) { _f.NUM_TEMPORADA = null; _f.NUM_COLECCION = null; } _f.COD_ENTIDAD = nuevo; })" Label="Cliente" Class="mb-0" Style="width:300px;margin-top:0;" Disabled="@Bloqueada" />
+            <div class="cc-w" style="width:200px;"><MudTextField Variant="Variant.Outlined" Class="mb-0" Label="Destino" T="string" @bind-Value="_f.DES_DESTINO" MaxLength="50" Disabled="@Bloqueada" data-campo="destino" /></div>
+            <AriaCombo TItem="ComboboxItem" Items="_c.Monedas" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_f.COD_MONEDA" ValueChanged="@(v => _f.COD_MONEDA = v)" Label="Moneda" Class="mb-0" Style="width:160px;margin-top:0;" Disabled="@Bloqueada" />
+            <AriaCombo TItem="ComboboxItem" Items="_c.Incoterms" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_f.COD_INCOTERM" ValueChanged="@(v => { _f.COD_INCOTERM = v; })" Label="Incoterm" Class="mb-0" Style="width:220px;margin-top:0;" Disabled="@Bloqueada" />
+            <div class="cc-w" style="width:160px;"><MudDatePicker Variant="Variant.Outlined" Class="mb-0" Label="Fecha" @bind-Date="_f.FEC_COTIZACION" DateFormat="dd/MM/yyyy" Editable="true" Disabled="@Bloqueada" data-campo="fecha" /></div>
+            <div class="cc-w" style="width:160px;"><MudDatePicker Variant="Variant.Outlined" Class="mb-0" Label="Vigencia hasta" @bind-Date="_f.FEC_VIGENCIA" DateFormat="dd/MM/yyyy" Editable="true" Disabled="@Bloqueada" data-campo="vigencia" /></div>
+            <div class="cc-w" style="width:130px;"><MudNumericField Variant="Variant.Outlined" Class="mb-0" Label="Tipo de cambio" T="decimal?" @bind-Value="_f.VAL_TIPO_CAMBIO" Format="0.000" Disabled="@Bloqueada" data-campo="tc" /></div>
+        </div></div></div>
+
+        <div class="cc-panel"><h3>Ficha de la prenda <small>base: producto o diseño / versión</small></h3><div class="cc-body"><div class="cc-fila">
+            <div class="cc-seg" role="group" data-origen="1">
+                <button type="button" class="cc-btn" aria-pressed="@(!EsDiseno ? "true" : "false")" @onclick="@(() => CambiarOrigen(false))" disabled="@Bloqueada" data-origen-opcion="PRD">Producto</button>
+                <button type="button" class="cc-btn" aria-pressed="@(EsDiseno ? "true" : "false")" @onclick="@(() => CambiarOrigen(true))" disabled="@Bloqueada" data-origen-opcion="DIS">Diseño / versión</button>
+            </div>
+            @if (!EsDiseno)
+            {
+                <AriaCombo TItem="ComboboxItem" Items="_c.Productos" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_f.COD_PRODUCTO" ValueChanged="@(v => _f.COD_PRODUCTO = v)" Label="Producto" Class="mb-0" Style="width:320px;margin-top:0;" Disabled="@Bloqueada" />
+            }
+            else
+            {
+                <AriaCombo TItem="ComboboxItem" Items="_c.Disenos" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_f.COD_DISENO" ValueChanged="@(v => { _f.COD_DISENO = v; _f.NUM_VERSION = null; })" Label="Diseño" Class="mb-0" Style="width:300px;margin-top:0;" Disabled="@Bloqueada" />
+                <AriaCombo TItem="ComboboxItem" Items="VersionesDe" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@(_f.NUM_VERSION?.ToString())" ValueChanged="@(v => _f.NUM_VERSION = int.TryParse(v, out var n) ? n : null)" Label="Versión" Class="mb-0" Style="width:200px;margin-top:0;" Disabled="@(Bloqueada || string.IsNullOrEmpty(_f.COD_DISENO))" />
+            }
+            <div class="cc-w" style="width:150px;"><MudTextField Variant="Variant.Outlined" Class="mb-0" Label="Modelo" T="string" @bind-Value="_f.DES_MODELO" MaxLength="50" Disabled="@Bloqueada" data-campo="modelo" /></div>
+            <div class="cc-w" style="flex:1;min-width:200px;"><MudTextField Variant="Variant.Outlined" Class="mb-0" Label="Descripción" T="string" @bind-Value="_f.DES_DESCRIPCION" MaxLength="200" Disabled="@Bloqueada" data-campo="descripcion" /></div>
+            <AriaCombo TItem="ComboboxItem" Items="TemporadasDe" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@(_f.NUM_TEMPORADA?.ToString())" ValueChanged="@(v => { _f.NUM_TEMPORADA = int.TryParse(v, out var n) ? n : null; _f.NUM_COLECCION = null; })" Label="Temporada" Class="mb-0" Style="width:200px;margin-top:0;" Disabled="@(Bloqueada || _f.COD_ENTIDAD is null)" />
+            <AriaCombo TItem="ComboboxItem" Items="ColeccionesDe" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@(_f.NUM_COLECCION?.ToString())" ValueChanged="@(v => _f.NUM_COLECCION = int.TryParse(v, out var n) ? n : null)" Label="Colección" Class="mb-0" Style="width:200px;margin-top:0;" Disabled="@(Bloqueada || _f.NUM_TEMPORADA is null)" />
+            <div class="cc-w" style="width:170px;"><MudTextField Variant="Variant.Outlined" Class="mb-0" Label="Composición" T="string" @bind-Value="_f.DES_COMPOSICION" MaxLength="50" Disabled="@Bloqueada" data-campo="composicion" /></div>
+        </div></div></div>
+
+        <div class="cc-panel"><h3>Base de costo <small>de dónde sale cada valor</small></h3><div class="cc-body"><div class="cc-seg" role="group" data-base="1">
+            @foreach (var (cod, txt) in _bases) { var cc = cod; <button type="button" class="cc-btn" aria-pressed="@(Base == cc ? "true" : "false")" @onclick="@(() => _f.COD_BASE_COSTO = cc)" disabled="@Bloqueada" data-base-opcion="@cc">@txt</button> }
+            <span style="opacity:.7;font-size:.8rem;">Aplica a toda la cotización; en una línea se puede elegir otra base.</span>
+        </div></div></div>
+
+        <MudTabs @bind-ActivePanelIndex="_pestana" Elevation="0" Rounded="false" PanelClass="pt-2" KeepPanelsAlive="true" data-tabs="costos">
+            <MudTabPanel Text="Estructura de Costos" data-tab="estructura">
+                <div class="cc-panel"><h3>Costos de fabricación por prenda</h3>
+                    <div class="cc-fila" style="padding:8px 12px;">
+                        <div class="cc-w" style="width:230px;"><MudNumericField Variant="Variant.Outlined" Class="mb-0" Label="Mano de obra mensual (confección y corte)" T="decimal?" @bind-Value="_f.IMP_COSTO_MANO_OBRA_MENSUAL" Format="0.00" Disabled="@Bloqueada" data-campo="mo-mensual" /></div>
+                        <div class="cc-w" style="width:230px;"><MudNumericField Variant="Variant.Outlined" Class="mb-0" Label="Capacidad de planta (prendas / mes)" T="decimal?" @bind-Value="_f.CAN_CAPACIDAD_PLANTA_MENSUAL" Format="0" Disabled="@Bloqueada" data-campo="capacidad" /></div>
+                        <div class="cc-formula" style="flex:1;min-width:260px;margin:0;" data-formula="mo">Mano de obra = costo mensual ÷ capacidad de planta = <b>@M(ManoObra)</b> por prenda (igual en las tres bases).</div>
+                    </div>
+                    @Tabla(new[] { "FAB" }, true)
+                </div>
+                <div class="cc-panel"><h3>Costos de exportación <small>por tramo</small></h3>@TablaExportacion()</div>
+            </MudTabPanel>
+            <MudTabPanel Text="Avíos" data-tab="avios"><div class="cc-panel"><h3>Avíos <small>hilos, botones, etiquetas y entretelas</small></h3>@TablaAgrupador("AVI")</div></MudTabPanel>
+            <MudTabPanel Text="Procesos" data-tab="procesos"><div class="cc-panel"><h3>Procesos y acabados <small>por prenda</small></h3>@TablaAgrupador("PRO")</div></MudTabPanel>
+            <MudTabPanel Text="Logística" data-tab="logistica"><div class="cc-panel"><h3>Logística <small>transporte, aduana, puerto y flete</small></h3>@TablaTramos(new[] { "FOB", "CIF" })</div></MudTabPanel>
+            <MudTabPanel Text="Seguro y Comisión" data-tab="seguro">
+                <div class="cc-panel"><h3>Seguro y comisión</h3><div class="cc-body">
+                    <div class="cc-fila">
+                        <div class="cc-w" style="width:200px;"><MudNumericField Variant="Variant.Outlined" Class="mb-0" Label="Comisión del broker (% sobre FOB)" T="decimal?" @bind-Value="_f.TAS_COMISION" Format="0.000" Disabled="@Bloqueada" data-campo="comision" /></div>
+                        <div class="cc-w" style="width:200px;"><MudNumericField Variant="Variant.Outlined" Class="mb-0" Label="Margen comercial (%)" T="decimal?" @bind-Value="_f.TAS_MARGEN" Format="0.000" Disabled="@Bloqueada" data-campo="margen" /></div>
+                    </div>
+                    <div class="cc-formula">Comisión = FOB (@M(Fob)) × @((_f.TAS_COMISION ?? 0).ToString("0.###", Cul))% = <b>@M(Comision)</b>. El seguro se registra como una línea de flete y seguro en Logística.</div>
+                </div></div>
+            </MudTabPanel>
+            <MudTabPanel Text="Resumen" data-tab="resumen">
+                <div class="cc-panel"><h3>Resumen por agrupador</h3><div class="cc-scroll"><table data-tabla="resumen"><thead><tr><th>Agrupador</th><th class="n">@Moneda por prenda</th><th class="n">%</th></tr></thead><tbody>
+                    @foreach (var (txt, v) in ResumenAgrupadores()) { <tr><td>@txt</td><td class="n">@M(v)</td><td class="n">@(CostoTotal == 0 ? "0.0" : (100 * v / CostoTotal).ToString("0.0", Cul))%</td></tr> }
+                    <tr class="tot"><td>Costo total</td><td class="n">@M(CostoTotal)</td><td class="n">100%</td></tr></tbody></table></div></div>
+                <div class="cc-panel"><h3>Comparación de bases de costo</h3><div class="cc-scroll"><table data-tabla="comparacion"><thead><tr><th>Base</th><th class="n">Fabricación</th><th class="n">FOB</th><th class="n">CIF</th><th class="n">Precio FOB</th><th class="n">Precio CIF</th></tr></thead><tbody>
+                    @foreach (var (cod, txt) in _bases) { var t = Totales(cod); <tr data-comparacion="@cod"><td>@txt</td><td class="n">@M(t.Fab)</td><td class="n">@M(t.Fob)</td><td class="n">@M(t.Cif)</td><td class="n">@M((t.Fob + t.Com) * (1 + Margen / 100))</td><td class="n">@M((t.Cif + t.Com) * (1 + Margen / 100))</td></tr> }
+                    </tbody></table></div></div>
+            </MudTabPanel>
+        </MudTabs>
+    </div>
+
+    <aside class="cc-panel cc-sum" style="position:sticky;top:10px;" data-panel="resumen-economico"><h3>Resumen económico</h3>
+        <div class="r"><span>Costo de fabricación</span><b data-total="fab">@M(Fab)</b></div>
+        <div class="r"><span>+ Gastos hasta FOB</span><b>@M(GastosFob)</b></div>
+        <div class="r k"><span>Costo FOB</span><span data-total="fob">@M(Fob)</span></div>
+        <div class="r"><span>+ Flete y seguro internacional</span><b>@M(FleteSeguro)</b></div>
+        <div class="r k"><span>Costo CIF</span><span data-total="cif">@M(Cif)</span></div>
+        <div class="r"><span>+ Comisión del broker (@((_f.TAS_COMISION ?? 0).ToString("0.##", Cul))% s/ FOB)</span><b data-total="com">@M(Comision)</b></div>
+        <div class="r k"><span>Costo total</span><span data-total="total">@M(CostoTotal)</span></div>
+        <div class="r"><span>Margen comercial</span><b>@((_f.TAS_MARGEN ?? 0).ToString("0.##", Cul))%</b></div>
+        <div class="r big"><span>Precio de venta @TramoTexto</span><span data-total="precio">@Moneda @M(Precio)</span></div>
+    </aside>
+    </div>
+
+    <div class="d-flex gap-2 mt-2" style="flex-wrap:wrap;">
+        @if (!Bloqueada) { <button type="button" class="cc-btn" @onclick="GuardarAsync" disabled="@_enviando" data-accion="guardar">Guardar</button> }
+        @if (Alias == "EDI" && _f.NUM_COTIZACION_COSTEADA is not null) { <button type="button" class="cc-btn" style="background:#1f7a4d;border-color:#1f7a4d;" @onclick="AprobarAsync" disabled="@_enviando" data-accion="aprobar">Aprobar cotización</button> }
+        @if (Alias != "ANU" && _f.NUM_COTIZACION_COSTEADA is not null) { <button type="button" class="cc-btn sec" @onclick="AnularAsync" disabled="@_enviando" data-accion="anular">Anular</button> }
+    </div>
+</MudTabPanel>
+}
+</MudTabs>
+</div>
+
+@code {
+    private RenderFragment Tabla(string[] tipos, bool conSubtotalesOtros) => __builder =>
+    {
+        <div class="cc-scroll"><table data-tabla="fabricacion"><thead><tr><th>Agrupador</th><th>Concepto</th><th>Detalle</th><th class="n @(Base == "PRM" ? "sel" : "")">Promedio planta</th><th class="n @(Base == "REP" ? "sel" : "")">Reposición</th><th class="n @(Base == "MER" ? "sel" : "")">Mercado</th><th>Base</th><th></th></tr></thead><tbody>
+        @foreach (var l in _f!.DETALLE.Where(x => TipoDe(x) == "FAB" && x.COD_AGRUPADOR_COTIZACION is not ("AVI" or "PRO")))
+        {
+            @FilaCostoFab(l)
+        }
+        @foreach (var cod in new[] { "AVI", "PRO" })
+        {
+            var sub = _f.DETALLE.Where(x => x.COD_AGRUPADOR_COTIZACION == cod).Sum(x => Valor(x));
+            <tr class="grp" data-subtotal="@cod"><td colspan="3">@NombreAgrupador(cod) <small style="opacity:.7;">(se detalla en su pestaña)</small></td><td class="n" colspan="3">@M(sub)</td><td colspan="2"></td></tr>
+        }
+        <tr class="tot"><td colspan="3">Costo de fabricación</td>@foreach (var (cod, _) in _bases) { <td class="n @(Base == cod ? "sel" : "")">@M(Totales(cod).Fab)</td> }<td colspan="2"></td></tr>
+        </tbody></table></div>
+        @if (!Bloqueada) { <div style="padding:8px 12px;"><button type="button" class="cc-btn sec" @onclick="@(() => AgregarLinea("TEL"))" data-accion="agregar-fab">+ Agregar costo de fabricación</button></div> }
+    };
+
+    private RenderFragment FilaCostoFab(CotCostLinea l) => __builder =>
+    {
+        <tr data-linea="@l.NUM_SECUENCIA" data-agrupador="@l.COD_AGRUPADOR_COTIZACION">
+            <td>@AgrupadorSelect(l, "FAB")</td>
+            <td><input class="in" value="@l.DES_CONCEPTO" disabled="@Bloqueada" @onchange="@(e => l.DES_CONCEPTO = e.Value?.ToString())" data-campo="concepto" /></td>
+            <td><input class="in" value="@l.DES_DETALLE" disabled="@(Bloqueada)" @onchange="@(e => l.DES_DETALLE = e.Value?.ToString())" data-campo="detalle" /></td>
+            @foreach (var b in new[] { "PRM", "REP", "MER" })
+            {
+                var bb = b;
+                <td class="n @(Base == bb ? "sel" : "")"><input class="in num" type="number" step="0.01" min="0" value="@Num(l, bb)" disabled="@(Bloqueada || l.FLG_FORMULADO)" @onchange="@(e => PonerValor(l, bb, e.Value))" data-campo="@("imp-" + bb)" /></td>
+            }
+            <td><select class="in" disabled="@Bloqueada" @onchange="@(e => l.COD_BASE_COSTO = string.IsNullOrEmpty(e.Value?.ToString()) ? null : e.Value!.ToString())" data-campo="base-linea"><option value="" selected="@(l.COD_BASE_COSTO is null)">Cotización</option>@foreach (var (c, t) in _bases) { <option value="@c" selected="@(l.COD_BASE_COSTO == c)">@t</option> }</select></td>
+            <td>@if (!Bloqueada) { <button type="button" class="cc-btn sec" @onclick="@(() => QuitarLinea(l))" data-accion="quitar-linea">Quitar</button> }</td></tr>
+    };
+
+    private RenderFragment TablaAgrupador(string cod) => __builder =>
+    {
+        <div class="cc-scroll"><table data-tabla="@("agrupador-" + cod)"><thead><tr><th>Concepto</th><th>Detalle</th><th class="n @(Base == "PRM" ? "sel" : "")">Promedio planta</th><th class="n @(Base == "REP" ? "sel" : "")">Reposición</th><th class="n @(Base == "MER" ? "sel" : "")">Mercado</th><th>Base</th><th></th></tr></thead><tbody>
+        @foreach (var l in _f!.DETALLE.Where(x => x.COD_AGRUPADOR_COTIZACION == cod))
+        {
+            <tr data-linea="@l.NUM_SECUENCIA">
+                <td><input class="in" value="@l.DES_CONCEPTO" disabled="@Bloqueada" @onchange="@(e => l.DES_CONCEPTO = e.Value?.ToString())" data-campo="concepto" /></td>
+                <td><input class="in" value="@l.DES_DETALLE" disabled="@Bloqueada" @onchange="@(e => l.DES_DETALLE = e.Value?.ToString())" data-campo="detalle" /></td>
+                @foreach (var b in new[] { "PRM", "REP", "MER" }) { var bb = b; <td class="n @(Base == bb ? "sel" : "")"><input class="in num" type="number" step="0.01" min="0" value="@Num(l, bb)" disabled="@Bloqueada" @onchange="@(e => PonerValor(l, bb, e.Value))" data-campo="@("imp-" + bb)" /></td> }
+                <td><select class="in" disabled="@Bloqueada" @onchange="@(e => l.COD_BASE_COSTO = string.IsNullOrEmpty(e.Value?.ToString()) ? null : e.Value!.ToString())" data-campo="base-linea"><option value="" selected="@(l.COD_BASE_COSTO is null)">Cotización</option>@foreach (var (c, t) in _bases) { <option value="@c" selected="@(l.COD_BASE_COSTO == c)">@t</option> }</select></td>
+                <td>@if (!Bloqueada) { <button type="button" class="cc-btn sec" @onclick="@(() => QuitarLinea(l))" data-accion="quitar-linea">Quitar</button> }</td></tr>
+        }
+        <tr class="tot"><td colspan="2">Total @NombreAgrupador(cod)</td>@foreach (var (c, _) in _bases) { <td class="n @(Base == c ? "sel" : "")">@M(_f.DETALLE.Where(x => x.COD_AGRUPADOR_COTIZACION == cod).Sum(x => ValorBase(x, c)))</td> }<td colspan="2"></td></tr>
+        </tbody></table></div>
+        @if (!Bloqueada) { <div style="padding:8px 12px;"><button type="button" class="cc-btn sec" @onclick="@(() => AgregarLinea(cod))" data-accion="@("agregar-" + cod)">+ Agregar línea</button></div> }
+    };
+
+    private RenderFragment TablaTramos(string[] tipos) => __builder =>
+    {
+        <div class="cc-scroll"><table data-tabla="logistica"><thead><tr><th>Tramo</th><th>Concepto</th><th>Detalle</th><th class="n">Costo unitario (@Moneda)</th><th class="n">%</th><th></th></tr></thead><tbody>
+        @foreach (var l in _f!.DETALLE.Where(x => tipos.Contains(TipoDe(x))))
+        {
+            <tr data-linea="@l.NUM_SECUENCIA" data-agrupador="@l.COD_AGRUPADOR_COTIZACION">
+                <td>@AgrupadorSelect(l, null, tipos)</td>
+                <td><input class="in" value="@l.DES_CONCEPTO" disabled="@Bloqueada" @onchange="@(e => l.DES_CONCEPTO = e.Value?.ToString())" data-campo="concepto" /></td>
+                <td><input class="in" value="@l.DES_DETALLE" disabled="@Bloqueada" @onchange="@(e => l.DES_DETALLE = e.Value?.ToString())" data-campo="detalle" /></td>
+                <td class="n"><input class="in num" type="number" step="0.01" min="0" value="@Num(l, "PRM")" disabled="@Bloqueada" @onchange="@(e => PonerUnico(l, e.Value))" data-campo="imp" /></td>
+                <td class="n">@(CostoTotal == 0 ? "0.0" : (100 * (l.IMP_PROMEDIO ?? 0) / CostoTotal).ToString("0.0", Cul))%</td>
+                <td>@if (!Bloqueada) { <button type="button" class="cc-btn sec" @onclick="@(() => QuitarLinea(l))" data-accion="quitar-linea">Quitar</button> }</td></tr>
+        }
+        <tr class="tot"><td colspan="3">Total logística</td><td class="n">@M(GastosFob + FleteSeguro)</td><td colspan="2"></td></tr></tbody></table></div>
+        @if (!Bloqueada) { <div style="padding:8px 12px;display:flex;gap:8px;"><button type="button" class="cc-btn sec" @onclick="@(() => AgregarLinea(PrimerAgrupador("FOB")))" data-accion="agregar-fob">+ Gasto hasta FOB</button><button type="button" class="cc-btn sec" @onclick="@(() => AgregarLinea(PrimerAgrupador("CIF")))" data-accion="agregar-cif">+ Flete o seguro</button></div> }
+    };
+
+    private RenderFragment TablaExportacion() => __builder =>
+    {
+        <div class="cc-scroll"><table data-tabla="exportacion"><thead><tr><th>Tramo / concepto</th><th>Detalle</th><th class="n">Costo unitario (@Moneda)</th><th class="n">%</th></tr></thead><tbody>
+        @foreach (var (tipo, tit) in new[] { ("FOB", "Hasta FOB"), ("CIF", "Hasta CIF"), ("COM", "Comisión") })
+        {
+            <tr class="grp"><td colspan="4">@tit</td></tr>
+            @foreach (var l in _f!.DETALLE.Where(x => TipoDe(x) == tipo))
+            {
+                <tr data-exp="@l.NUM_SECUENCIA"><td style="padding-left:20px;">@l.DES_CONCEPTO</td><td>@l.DES_DETALLE</td><td class="n">@M(tipo == "COM" ? Comision : (l.IMP_PROMEDIO ?? 0))</td><td class="n">@(CostoTotal == 0 ? "0.0" : (100 * (tipo == "COM" ? Comision : (l.IMP_PROMEDIO ?? 0)) / CostoTotal).ToString("0.0", Cul))%</td></tr>
+            }
+        }
+        <tr class="tot"><td colspan="2">Total costos de exportación</td><td class="n">@M(GastosFob + FleteSeguro + Comision)</td><td></td></tr></tbody></table></div>
+    };
+
+    private RenderFragment AgrupadorSelect(CotCostLinea l, string? tipoFijo, string[]? tipos = null) => __builder =>
+    {
+        var opciones = _c.Agrupadores.Where(a => tipoFijo is not null ? a.Grupo == tipoFijo : (tipos ?? Array.Empty<string>()).Contains(a.Grupo ?? "")).ToList();
+        <select class="in" disabled="@Bloqueada" @onchange="@(e => { l.COD_AGRUPADOR_COTIZACION = e.Value?.ToString() ?? l.COD_AGRUPADOR_COTIZACION; l.COD_TIPO_AGRUPADOR = TipoDe(l); })" data-campo="agrupador">
+            @foreach (var a in opciones) { <option value="@a.Id" selected="@(l.COD_AGRUPADOR_COTIZACION == a.Id)">@a.Texto</option> }
+        </select>
+    };
+}

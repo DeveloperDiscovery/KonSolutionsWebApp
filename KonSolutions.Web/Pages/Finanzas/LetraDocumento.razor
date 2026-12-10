@@ -1,0 +1,348 @@
+@using System.Globalization
+@using KONSolutions.Shared.Models.Finanzas
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+@inject KONSolutions.Web.Services.ConfigService ConfigSvc
+
+@*
+    Documento de una letra de cambio (FINANZAS.LETRAS_CAMBIO), embebido como segunda solapa de LetrasCambioPagina.razor: el mismo esquema del Registro de Compras.
+    · La cabecera lleva el TIPO DE OPERACION de la clase (ESTANDAR.TIPOS_OPERACION: letras de clientes, de proveedores...) y, aparte, el TIPO DE LETRA (a plazo fijo, a la vista...).
+    · Con la cabecera grabada se habilitan las solapas: los documentos asociados (facturas que la letra cancela), las facturas disponibles de la entidad (con su boton Anexar) y el historial.
+    · Los botones de flujo (aceptar, cobranza, descontar, garantia, endosar, cobrar o pagar, devolver, protestar, renovar y anular) son los del menu con FLG_DIALOG; se reconocen por DES_METODO y
+      se deshabilitan cuando el estado de la letra no los admite (las transiciones las dice la base). La base vuelve a exigir cada regla.
+*@
+<div class="documento-logistica" data-documento="letra">
+    <EditForm Context="formulario" Model="_m" OnValidSubmit="Submit">
+        <MudPaper Elevation="0" Class="pa-3" Style="border:1px solid var(--line);">
+            <MudGrid Spacing="2">
+                <MudItem xs="12" md="4">
+                    <AriaCombo TItem="ComboboxItem" Items="_tipos" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_m.COD_TIPO_OPERACION" ValueChanged="@(v => _m.COD_TIPO_OPERACION = v ?? "")"
+                               Label="Tipo de operación" Obligatorio="true" Disabled="@(!_editable)" Class="mb-3" />
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    <AriaCombo TItem="ComboboxItem" Items="_tiposLetra" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_m.COD_TIPO_LETRA" ValueChanged="CambiarTipoLetra"
+                               Label="Tipo de letra" Obligatorio="true" Disabled="@(!_editable)" Class="mb-3" />
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    <MudTextField T="string" Variant="Variant.Outlined" @bind-Value="_m.NUM_LETRA_CAMBIO" Label="N° de la letra" MaxLength="30" Required="true" Disabled="@(!_editable)" Class="mb-3" data-campo="numero-letra" />
+                </MudItem>
+                <MudItem xs="12" md="6">
+                    <AriaCombo @key="_claveEntidad" TItem="ComboboxItem" Items="_entidadItems" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)"
+                               Value="@(_m.COD_ENTIDAD is null or 0 ? null : _m.COD_ENTIDAD?.ToString("0"))" ValueChanged="ElegirEntidad" SearchFunc="BuscarEntidad" MinCharacters="2" TextoInicial="@_textoEntidad"
+                               Label="@(Clase == LetrasCambioReglas.PorPagar ? "Proveedor (nombre o documento)" : "Cliente (nombre o documento)")" Obligatorio="true" Disabled="@(!_editable || _hayDocs)" Class="mb-3" />
+                </MudItem>
+                <MudItem xs="12" md="6">
+                    <AriaCombo @key="_claveAval" TItem="ComboboxItem" Items="_avalItems" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)"
+                               Value="@(_m.COD_ENTIDAD_AVAL is null or 0 ? null : _m.COD_ENTIDAD_AVAL?.ToString("0"))" ValueChanged="ElegirAval" SearchFunc="BuscarAval" MinCharacters="2" TextoInicial="@_textoAval"
+                               Label="Aval (opcional)" Disabled="@(!_editable)" Class="mb-3" />
+                </MudItem>
+                <MudItem xs="6" md="3"><MudDatePicker Variant="Variant.Outlined" Label="Emisión" @bind-Date="_m.FEC_EMISION" Editable="true" Required="true" Disabled="@(!_editable)" Class="mb-3" data-campo="emision" /></MudItem>
+                <MudItem xs="6" md="3"><MudDatePicker Variant="Variant.Outlined" Label="@(_aLaVista ? "Vencimiento (el día de la emisión)" : "Vencimiento")" @bind-Date="_m.FEC_VENCIMIENTO" Editable="true" Required="true" Disabled="@(!_editable || _aLaVista)" Class="mb-3" data-campo="vencimiento" /></MudItem>
+                <MudItem xs="6" md="3">
+                    <AriaCombo TItem="ComboboxItem" Items="_monedas" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_m.COD_MONEDA" ValueChanged="CambiarMoneda" Label="Moneda" Obligatorio="true" Disabled="@(!_editable || _hayDocs)" Class="mb-3" />
+                </MudItem>
+                <MudItem xs="6" md="3">
+                    <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_m.VAL_NOMINAL" Min="0" Format="0.00" Label="Valor nominal" Required="true" HideSpinButtons="true" Disabled="@(!_editable)" Class="mb-3" Culture="@CultureInfo.InvariantCulture" data-campo="nominal" />
+                </MudItem>
+                <MudItem xs="6" md="3">
+                    <MudNumericField T="decimal?" Variant="Variant.Outlined" @bind-Value="_m.PRC_INTERES" Min="0" Format="0.00##" Label="Interés % (opcional)" HideSpinButtons="true" Disabled="@(!_editable)" Class="mb-3" Culture="@CultureInfo.InvariantCulture" data-campo="interes" />
+                </MudItem>
+                <MudItem xs="12" md="9">
+                    <MudTextField T="string" Variant="Variant.Outlined" @bind-Value="_m.DES_LUGAR_PAGO" Label="Lugar de pago (opcional)" MaxLength="200" Disabled="@(!_editable)" Class="mb-3" data-campo="lugar" />
+                </MudItem>
+                <MudItem xs="12">
+                    <MudTextField T="string" Variant="Variant.Outlined" @bind-Value="_m.DES_OBSERVACION" Label="Observación" MaxLength="1000" Lines="2" Disabled="@(!_editable)" Class="mb-1" data-campo="observacion" />
+                </MudItem>
+            </MudGrid>
+
+            @if (_cab is not null)
+            {
+                <div class="d-flex flex-wrap gap-3 align-center mt-2" data-seccion="estado">
+                    <LetraEstadoEtiqueta Codigo="@_cab.COD_ESTADO_ALIAS" Texto="@_cab.DES_ESTADO" ColorFondo="@_cab.DES_BACKCOLOR" ColorTexto="@_cab.DES_FORECOLOR" data-campo="estado" />
+                    <MudText Class="mono" data-campo="saldo">Saldo @_cab.VAL_SALDO.ToString("N2", CultureInfo.InvariantCulture) de @_cab.VAL_NOMINAL.ToString("N2", CultureInfo.InvariantCulture) @_cab.COD_MONEDA</MudText>
+                    @if (_cab.FLG_VENCIDA) { <MudText Color="Color.Error" data-campo="vencida">Vencida hace @_cab.NUM_DIAS_VENCIDA días</MudText> }
+                    @if (!string.IsNullOrEmpty(_cab.DES_ENTIDAD_ENDOSATARIO)) { <MudText Class="mono" data-campo="endosatario">Endosada a @_cab.DES_ENTIDAD_ENDOSATARIO</MudText> }
+                    @if (!string.IsNullOrEmpty(_cab.NUM_CUENTA_BANCARIA)) { <MudText Class="mono">Banco @_cab.COD_BANCO · @_cab.NUM_CUENTA_BANCARIA</MudText> }
+                </div>
+            }
+
+            <div class="d-flex align-center gap-2 mt-4 flex-wrap">
+                <MudSpacer />
+                @if (_grabada && !string.IsNullOrWhiteSpace(CodAplicacion))
+                {
+                    <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Dialog" OnAccion="OnAccionDialog" Fila="@_cab"
+                                     MotivoDeshabilitar="@(b => _cab is null ? null : LetrasCambioReglas.Motivo(b.DES_METODO, _cab.COD_ESTADO_ALIAS, Combos))" />
+                    <div style="width:1px;align-self:stretch;background:var(--line);margin:0 4px;"></div>
+                }
+                <MudButton StartIcon="@Icons.Material.Filled.Close" OnClick="Cerrar" Disabled="_saving" Variant="Variant.Filled" Style="@EstilosBoton.Cancelar" data-accion="cerrar">Cerrar</MudButton>
+                @if (_editable)
+                {
+                    <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Save" Disabled="_saving" data-accion="guardar">@(_grabada ? "Guardar cambios" : "Grabar cabecera")</MudButton>
+                }
+            </div>
+        </MudPaper>
+    </EditForm>
+
+    @if (!_grabada)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mt-3" data-aviso="sin-grabar">Graba la cabecera para anexar facturas y registrar los movimientos de la letra.</MudAlert>
+    }
+    else
+    {
+        <MudTabs Elevation="0" Rounded="true" PanelClass="pt-3" KeepPanelsAlive="true" Class="mt-3" @bind-ActivePanelIndex="_tabDetalle">
+            <MudTabPanel Text="@($"Documentos asociados ({_docs.Count})")" Icon="@Icons.Material.Filled.Receipt" data-solapa="documentos">
+                @if (_docs.Count == 0)
+                {
+                    <MudText Class="mb-2" Style="opacity:.6;" data-aviso="sin-documentos">La letra no tiene facturas anexadas. Anéxalas desde la solapa «Facturas».</MudText>
+                }
+                <MudPaper Elevation="0" Style="border:1px solid var(--line);">
+                    <GridTabla T="LetraComprobante" Items="_docs" Columnas="_columnasDocs" Clave="letra-documentos" Altura="300px" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica" TextoVacio="Sin facturas anexadas."
+                               Acciones="@(_aceptaFacturas ? _accionQuitar : null)" />
+                </MudPaper>
+                <MudText Class="mono mt-2" data-campo="total-canje">Canjeado @_canjeado.ToString("N2", CultureInfo.InvariantCulture) de @((_cab?.VAL_NOMINAL ?? 0).ToString("N2", CultureInfo.InvariantCulture)) · sin canjear @(((_cab?.VAL_NOMINAL ?? 0) - _canjeado).ToString("N2", CultureInfo.InvariantCulture))</MudText>
+                <MudText Class="mono" Style="opacity:.6;font-size:.82rem;" data-pie="documentos">@_docs.Count documentos · total de las facturas @_docs.Sum(d => d.VAL_TOTAL).ToString("N2", CultureInfo.InvariantCulture)</MudText>
+            </MudTabPanel>
+
+            <MudTabPanel Text="@($"Facturas ({_disponibles.Count})")" Icon="@Icons.Material.Filled.PostAdd" data-solapa="facturas">
+                @if (_disponibles.Count == 0)
+                {
+                    <MudText Class="mb-2" Style="opacity:.6;" data-aviso="sin-facturas">@(Clase == LetrasCambioReglas.PorPagar ? "El proveedor" : "El cliente") no tiene facturas por canjear en @_cab?.COD_MONEDA.</MudText>
+                }
+                <MudPaper Elevation="0" Style="border:1px solid var(--line);">
+                    <GridTabla T="Factura" Items="_disponibles" Columnas="_columnasFacturas" Clave="letra-facturas" Altura="360px" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica" TextoVacio="Sin facturas por canjear."
+                               Acciones="@(_aceptaFacturas ? _accionAnexar : null)" />
+                </MudPaper>
+                @if (!_aceptaFacturas) { <MudText Class="mt-2" Style="opacity:.7;" data-aviso="facturas-cerradas">Con la letra en estado «@LetrasCambioReglas.TextoEstado(_cab?.COD_ESTADO_ALIAS)» ya no se anexan ni se quitan facturas.</MudText> }
+                <MudText Class="mono mt-2" Style="opacity:.6;font-size:.82rem;" data-pie="facturas">@_disponibles.Count facturas · disponible @_disponibles.Sum(f => f.Disponible).ToString("N2", CultureInfo.InvariantCulture) · ya anexado a esta letra @_disponibles.Sum(f => f.Anexado).ToString("N2", CultureInfo.InvariantCulture)</MudText>
+            </MudTabPanel>
+
+            <MudTabPanel Text="@($"Historial ({_movs.Count})")" Icon="@Icons.Material.Filled.History" data-solapa="historial">
+                @if (_movs.Count == 0)
+                {
+                    <MudText Class="mb-2" Style="opacity:.6;" data-aviso="sin-historial">La letra todavía no tiene movimientos.</MudText>
+                }
+                <MudPaper Elevation="0" Style="border:1px solid var(--line);" data-seccion="historial">
+                    <GridTabla T="LetraMovimiento" Items="_movs" Columnas="_columnasMovs" Clave="letra-historial" Altura="360px" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica" TextoVacio="Sin movimientos." />
+                </MudPaper>
+                <MudText Class="mono mt-2" Style="opacity:.6;font-size:.82rem;" data-pie="historial">@_movs.Count movimientos · importe movido @_movs.Sum(x => x.VAL_IMPORTE ?? 0).ToString("N2", CultureInfo.InvariantCulture)</MudText>
+            </MudTabPanel>
+        </MudTabs>
+    }
+</div>
+
+@code {
+    [Parameter] public EventCallback<bool> OnCerrar { get; set; }
+    [Parameter] public string Clase { get; set; } = LetrasCambioReglas.PorCobrar;
+    [Parameter] public LetraLista? Item { get; set; }
+    [Parameter] public CrudModo Modo { get; set; } = CrudModo.Create;
+    [Parameter] public LetraCombos Combos { get; set; } = new();
+    [Parameter] public string? CodTipoOperacionSugerido { get; set; }
+    [Parameter] public string CodAplicacion { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+
+    public sealed class Factura { public decimal NumRegistro { get; set; } public string? Comprobante { get; set; } public decimal Total { get; set; } public decimal Disponible { get; set; } public decimal Anexado { get; set; } public decimal Importe { get; set; } }
+
+    /// <summary>El texto del estado: el de ESTANDAR.ESTADOS (lo configurable); sin el, el de siempre.</summary>
+    private string TextoEstado(string? alias) => Combos.ESTADOS.FirstOrDefault(e => string.Equals(e.COD_ESTADO_ALIAS, (alias ?? "").Trim(), StringComparison.OrdinalIgnoreCase))?.DES_ESTADO is { Length: > 0 } t ? t : LetrasCambioReglas.TextoEstado(alias);
+
+    private static string N2(decimal v) => v.ToString("N2", CultureInfo.InvariantCulture);
+
+    private IReadOnlyList<GridColumna<LetraComprobante>>? _colsDocs;
+    private IReadOnlyList<GridColumna<LetraComprobante>> _columnasDocs => _colsDocs ??= new List<GridColumna<LetraComprobante>>
+    {
+        new() { Titulo = "Comprobante", Texto = d => Comprobante(d), Celda = d => @<span data-documento-anexado="@d.NUM_REGISTRO.ToString("0")">@Comprobante(d)</span> },
+        new() { Titulo = "Total", Texto = d => N2(d.VAL_TOTAL), Orden = d => d.VAL_TOTAL, Alineacion = GridAlineacion.Derecha },
+        new() { Titulo = "Canjeado por la letra", Texto = d => N2(d.VAL_CANJEADO), Orden = d => d.VAL_CANJEADO, Alineacion = GridAlineacion.Derecha },
+    };
+
+    private RenderFragment<LetraComprobante> _accionQuitar => d => @<MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Error" StartIcon="@Icons.Material.Filled.LinkOff" OnClick="@(() => Quitar(d))" Disabled="_saving" data-accion="@($"quitar-{d.NUM_REGISTRO:0}")">Quitar</MudButton>;
+
+    private IReadOnlyList<GridColumna<Factura>>? _colsFacturas;
+    private IReadOnlyList<GridColumna<Factura>> _columnasFacturas => _colsFacturas ??= new List<GridColumna<Factura>>
+    {
+        new() { Titulo = "Comprobante", Texto = f => f.Comprobante, Celda = f => @<span data-factura="@f.NumRegistro.ToString("0")">@f.Comprobante</span> },
+        new() { Titulo = "Total", Texto = f => N2(f.Total), Orden = f => f.Total, Alineacion = GridAlineacion.Derecha },
+        new() { Titulo = "Disponible", Texto = f => N2(f.Disponible), Orden = f => f.Disponible, Alineacion = GridAlineacion.Derecha },
+        new() { Titulo = "En esta letra", Texto = f => f.Anexado > 0 ? "Anexada " + N2(f.Anexado) : "", Orden = f => f.Anexado,
+                Celda = f => @<span>@if (f.Anexado > 0) { <MudChip T="string" Size="Size.Small" Color="Color.Success" data-celda="anexada">Anexada @N2(f.Anexado)</MudChip> }</span> },
+        new() { Titulo = "Importe a canjear", Texto = f => N2(f.Importe), Orden = f => f.Importe, Alineacion = GridAlineacion.Derecha, Filtrable = false,
+                Celda = f => @<span>@if (_aceptaFacturas) { <MudNumericField T="decimal" Variant="Variant.Text" @bind-Value="f.Importe" Min="0" Max="@f.Disponible" Format="0.00" HideSpinButtons="true" Style="max-width:120px;" Culture="@CultureInfo.InvariantCulture" data-campo="@($"importe-{f.NumRegistro:0}")" /> }</span> },
+    };
+
+    private RenderFragment<Factura> _accionAnexar => f => @<MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Link" OnClick="@(() => Anexar(f))" Disabled="_saving" data-accion="@($"anexar-{f.NumRegistro:0}")">@(f.Anexado > 0 ? "Actualizar" : "Anexar")</MudButton>;
+
+    private IReadOnlyList<GridColumna<LetraMovimiento>>? _colsMovs;
+    private IReadOnlyList<GridColumna<LetraMovimiento>> _columnasMovs => _colsMovs ??= new List<GridColumna<LetraMovimiento>>
+    {
+        new() { Titulo = "N°", Texto = x => x.NUM_MOVIMIENTO.ToString(), Orden = x => x.NUM_MOVIMIENTO, Alineacion = GridAlineacion.Centro, Ancho = "70px", Celda = x => @<span data-movimiento="@x.NUM_MOVIMIENTO">@x.NUM_MOVIMIENTO</span> },
+        new() { Titulo = "Fecha", Texto = x => x.FEC_MOVIMIENTO.ToString("dd/MM/yyyy"), Orden = x => x.FEC_MOVIMIENTO },
+        new() { Titulo = "Movimiento", Texto = x => LetrasCambioReglas.TextoAccion(x.COD_ACCION) },
+        new() { Titulo = "Estado", Texto = x => TextoEstado(x.COD_ESTADO_ANTERIOR_ALIAS) + " → " + TextoEstado(x.COD_ESTADO_NUEVO_ALIAS) },
+        new() { Titulo = "Importe", Texto = x => x.VAL_IMPORTE is { } v ? N2(v) : "", Orden = x => x.VAL_IMPORTE, Alineacion = GridAlineacion.Derecha },
+        new() { Titulo = "Op. banco", Texto = x => x.NUM_OPERACION?.ToString("0") },
+        new() { Titulo = "Observación", Texto = x => x.DES_OBSERVACION },
+    };
+
+    private readonly LetraGuardarDto _m = new() { FEC_EMISION = DateTime.Today, FEC_VENCIMIENTO = DateTime.Today.AddDays(30) };
+    private LetraCabecera? _cab;
+    private List<LetraComprobante> _docs = new();
+    private List<LetraMovimiento> _movs = new();
+    private List<Factura> _disponibles = new();
+    private List<ComboboxItem> _entidadItems = new(), _avalItems = new();
+    private string? _textoEntidad, _textoAval;
+    private int _claveEntidad, _claveAval, _tabDetalle;
+    private bool _saving, _huboCambios;
+
+    private bool _grabada => (_m.NUM_LETRA ?? 0) > 0;
+    private string _estado => _cab?.COD_ESTADO_ALIAS ?? "GIR";
+    /// <summary>La cabecera se edita al girar y mientras la letra siga recien girada.</summary>
+    private bool _editable => Modo != CrudModo.Read && (!_grabada || _estado == "GIR");
+    private bool _aceptaFacturas => Modo != CrudModo.Read && _grabada && LetrasCambioReglas.AceptaFacturas(_estado);
+    private bool _hayDocs => _docs.Count > 0;
+    private decimal _canjeado => _docs.Sum(d => d.VAL_CANJEADO);
+    private bool _aLaVista => Combos.TIPOS_LETRA.FirstOrDefault(t => t.COD_TIPO_LETRA == _m.COD_TIPO_LETRA)?.FLG_A_LA_VISTA == true;
+
+    private List<ComboboxItem> _tipos => Combos.TIPOS.Select(t => new ComboboxItem { Id = t.COD_TIPO_OPERACION, Texto = t.DES_TIPO_OPERACION ?? t.COD_TIPO_OPERACION }).ToList();
+    private List<ComboboxItem> _tiposLetra => Combos.TIPOS_LETRA.Select(t => new ComboboxItem { Id = t.COD_TIPO_LETRA, Texto = t.DES_TIPO_LETRA ?? t.COD_TIPO_LETRA }).ToList();
+    private List<ComboboxItem> _monedas => Combos.MONEDAS.Select(m => new ComboboxItem { Id = m.COD_MONEDA, Texto = m.DES_MONEDA ?? m.COD_MONEDA }).ToList();
+    private static string Comprobante(LetraComprobante d) => $"{d.COD_TIPO_COMPROBANTE_PAGO} {d.NUM_COMPROBANTE_PAGO}".Trim();
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (Modo == CrudModo.Create)
+        {
+            var sug = Combos.TIPOS.FirstOrDefault(t => t.COD_TIPO_OPERACION == CodTipoOperacionSugerido)?.COD_TIPO_OPERACION ?? (Combos.TIPOS.Count == 1 ? Combos.TIPOS[0].COD_TIPO_OPERACION : null);
+            if (sug is not null) _m.COD_TIPO_OPERACION = sug;
+            _m.COD_TIPO_LETRA = Combos.TIPOS_LETRA.FirstOrDefault(t => t.COD_TIPO_LETRA == "PLZ")?.COD_TIPO_LETRA ?? Combos.TIPOS_LETRA.FirstOrDefault()?.COD_TIPO_LETRA ?? "PLZ";
+            if (Combos.MONEDAS.Count == 1) _m.COD_MONEDA = Combos.MONEDAS[0].COD_MONEDA;
+            return;
+        }
+        await Recargar();
+    }
+
+    /// <summary>Trae la ficha (cabecera, documentos asociados, historial) y las facturas de la entidad.</summary>
+    private async Task Recargar()
+    {
+        var ficha = await Http.SafeGetAsync<LetraFicha>($"{ApiRoutes.Finanzas.LetrasCambio}/{Clase}/{(_m.NUM_LETRA ?? Item!.NUM_LETRA):0}");
+        if (ficha is null) return;
+        Aplicar(ficha);
+        await CargarFacturas();
+    }
+
+    private void Aplicar(LetraFicha ficha)
+    {
+        _cab = ficha.Cabecera; _docs = ficha.Documentos; _movs = ficha.Movimientos;
+        _m.NUM_LETRA = _cab.NUM_LETRA; _m.COD_TIPO_OPERACION = _cab.COD_TIPO_OPERACION ?? ""; _m.COD_TIPO_LETRA = _cab.COD_TIPO_LETRA ?? "PLZ"; _m.NUM_LETRA_CAMBIO = _cab.NUM_LETRA_CAMBIO;
+        _m.COD_ENTIDAD = _cab.COD_ENTIDAD; _m.COD_ENTIDAD_AVAL = _cab.COD_ENTIDAD_AVAL; _m.FEC_EMISION = _cab.FEC_EMISION; _m.FEC_VENCIMIENTO = _cab.FEC_VENCIMIENTO;
+        _m.COD_MONEDA = _cab.COD_MONEDA; _m.VAL_NOMINAL = _cab.VAL_NOMINAL; _m.PRC_INTERES = _cab.PRC_INTERES; _m.DES_LUGAR_PAGO = _cab.DES_LUGAR_PAGO; _m.DES_OBSERVACION = _cab.DES_OBSERVACION;
+        _textoEntidad = _cab.DES_ENTIDAD; _entidadItems = new() { new() { Id = _cab.COD_ENTIDAD.ToString("0"), Texto = _cab.DES_ENTIDAD ?? "" } }; _claveEntidad++;
+        if (_cab.COD_ENTIDAD_AVAL is > 0) { _textoAval = _cab.DES_ENTIDAD_AVAL; _avalItems = new() { new() { Id = _cab.COD_ENTIDAD_AVAL.Value.ToString("0"), Texto = _cab.DES_ENTIDAD_AVAL ?? "" } }; _claveAval++; }
+    }
+
+    /// <summary>Facturas de la entidad (ventas en por cobrar, compras en por pagar) que la letra puede cancelar; las ya anexadas muestran su importe.</summary>
+    private async Task CargarFacturas()
+    {
+        if (!_grabada || _cab is null) { _disponibles = new(); return; }
+        var q = $"{ApiRoutes.Finanzas.LetrasCambio}/{Clase}/documentos-disponibles?COD_ENTIDAD={_cab.COD_ENTIDAD:0}&COD_MONEDA={Uri.EscapeDataString(_cab.COD_MONEDA ?? "")}&NUM_LETRA={_cab.NUM_LETRA:0}";
+        var lista = await Http.SafeGetAsync<List<LetraComprobante>>(q) ?? new();
+        _disponibles = lista.Select(c =>
+        {
+            var anexado = _docs.FirstOrDefault(d => d.NUM_REGISTRO == c.NUM_REGISTRO)?.VAL_CANJEADO ?? 0;
+            var disp = c.VAL_DISPONIBLE ?? c.VAL_TOTAL;
+            var sinCanjear = Math.Max(0, _cab.VAL_NOMINAL - _canjeado + anexado);
+            return new Factura { NumRegistro = c.NUM_REGISTRO, Comprobante = Comprobante(c), Total = c.VAL_TOTAL, Disponible = disp, Anexado = anexado, Importe = anexado > 0 ? anexado : Math.Min(disp, sinCanjear) };
+        }).ToList();
+    }
+
+    private void CambiarTipoLetra(string? v) { _m.COD_TIPO_LETRA = v ?? ""; if (_aLaVista) _m.FEC_VENCIMIENTO = _m.FEC_EMISION; }
+    private void CambiarMoneda(string? v) => _m.COD_MONEDA = v;
+
+    private void ElegirEntidad(string? v) { _m.COD_ENTIDAD = decimal.TryParse(v, out var n) ? n : null; _textoEntidad = _entidadItems.FirstOrDefault(c => c.Id == v)?.Texto; }
+    private void ElegirAval(string? v) { _m.COD_ENTIDAD_AVAL = decimal.TryParse(v, out var n) ? n : null; _textoAval = _avalItems.FirstOrDefault(c => c.Id == v)?.Texto; }
+    private async Task<IEnumerable<ComboboxItem>> BuscarEntidad(string? texto, CancellationToken ct) { _entidadItems = await Buscar(texto, ct); return _entidadItems; }
+    private async Task<IEnumerable<ComboboxItem>> BuscarAval(string? texto, CancellationToken ct) { _avalItems = await Buscar(texto, ct); return _avalItems; }
+
+    private async Task<List<ComboboxItem>> Buscar(string? texto, CancellationToken ct)
+    {
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<CajaBancoBusqueda>>>($"{ApiRoutes.Finanzas.LetrasCambio}/buscar-entidades?search={Uri.EscapeDataString(texto ?? "")}", ct);
+            return (r?.Data ?? new()).Select(x => new ComboboxItem { Id = x.Id ?? "", Texto = x.Texto ?? "" }).ToList();
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(LetraDocumento), nameof(Buscar)); return new(); }
+    }
+
+    /// <summary>Graba la cabecera: al girar queda en estado GIR y se habilitan las solapas; al modificar (solo recien girada) se actualiza.</summary>
+    private async Task Submit()
+    {
+        if (_saving || !_editable) return;
+        if (_aLaVista) _m.FEC_VENCIMIENTO = _m.FEC_EMISION;
+        var falta = LetrasCambioReglas.Falta(_m, _aLaVista);
+        if (falta is not null) { await ErrorDialogHelper.MostrarAvisoAsync(falta, DialogService, nameof(LetraDocumento)); return; }
+        _saving = true;
+        var nueva = !_grabada;
+        try
+        {
+            var resp = await Http.GuardarAsync(nueva ? $"{ApiRoutes.Finanzas.LetrasCambio}/{Clase}" : $"{ApiRoutes.Finanzas.LetrasCambio}/{Clase}/{_m.NUM_LETRA:0}", _m, nueva);
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(LetraDocumento), nameof(Submit)); return; }
+            if (nueva)
+            {
+                var r = await resp.Content.ReadFromJsonAsync<ApiResponse<LetraGuardarResultado>>();
+                _m.NUM_LETRA = r?.Data?.NUM_LETRA;
+            }
+            _huboCambios = true;
+            Snackbar.Add(nueva ? "Letra girada: ya puedes anexar facturas." : "Letra modificada.", Severity.Success);
+            await Recargar();
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task Anexar(Factura f)
+    {
+        if (_cab is null) return;
+        var falta = LetrasCambioReglas.FaltaAnexar(f.Importe, f.Disponible, _canjeado - f.Anexado, _cab.VAL_NOMINAL);
+        if (falta is not null) { await ErrorDialogHelper.MostrarAvisoAsync(falta, DialogService, nameof(LetraDocumento)); return; }
+        await Ejecutar(() => Http.PutAsJsonAsync($"{ApiRoutes.Finanzas.LetrasCambio}/{Clase}/{_cab.NUM_LETRA:0}/documentos", new LetraAnexarDto { DOCUMENTOS = new() { new() { NUM_REGISTRO = f.NumRegistro, VAL_CANJEADO = f.Importe } } }), nameof(Anexar), "Factura anexada.");
+    }
+
+    private async Task Quitar(LetraComprobante d)
+    {
+        if (_cab is null) return;
+        await Ejecutar(() => Http.PutAsync($"{ApiRoutes.Finanzas.LetrasCambio}/{Clase}/{_cab.NUM_LETRA:0}/documentos/{d.NUM_REGISTRO:0}/quitar", null), nameof(Quitar), "Factura quitada.");
+    }
+
+    private async Task Ejecutar(Func<Task<HttpResponseMessage>> accion, string metodo, string exito)
+    {
+        _saving = true;
+        try
+        {
+            var resp = await accion();
+            if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(LetraDocumento), metodo); return; }
+            _huboCambios = true;
+            Snackbar.Add(exito, Severity.Success);
+            var ficha = (await resp.Content.ReadFromJsonAsync<ApiResponse<LetraFicha>>())?.Data;
+            if (ficha is not null) { _cab = ficha.Cabecera; _docs = ficha.Documentos; _movs = ficha.Movimientos; await CargarFacturas(); } else await Recargar();
+        }
+        finally { _saving = false; }
+    }
+
+    /// <summary>Boton de flujo del menu: abre el dialogo de esa accion (lo que pide cada una lo dice LetrasCambioReglas.Pide).</summary>
+    private async Task OnAccionDialog(BotonTreeviewItem b)
+    {
+        var accion = LetrasCambioReglas.AccionDeMetodo(b.DES_METODO);
+        if (accion is null || _cab is null)
+        {
+            await ErrorDialogHelper.MostrarAvisoAsync($"El botón \"{b.DES_BOTON_OPCION ?? b.COD_BOTON_OPCION}\" todavía no tiene una acción conectada en esta pantalla.", DialogService, nameof(LetraDocumento), "Acción pendiente");
+            return;
+        }
+        if (LetrasCambioReglas.Motivo(b.DES_METODO, _cab.COD_ESTADO_ALIAS, Combos) is { } motivo) { await ErrorDialogHelper.MostrarAvisoAsync(motivo, DialogService, nameof(LetraDocumento)); return; }
+        var dlg = await DialogService.ShowAsync<LetraAccionDialog>($"{LetrasCambioReglas.TextoAccion(accion)} · letra {_cab.NUM_LETRA_CAMBIO}",
+            new DialogParameters { ["Clase"] = Clase, ["NumLetra"] = _cab.NUM_LETRA, ["Accion"] = accion, ["Combos"] = Combos },
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        if ((await dlg.Result) is { Canceled: false }) { _huboCambios = true; await Recargar(); }
+    }
+
+    private Task Cerrar() => OnCerrar.InvokeAsync(_huboCambios);
+}

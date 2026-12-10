@@ -43,7 +43,7 @@ public class AccessLogService
             var sesion = await _localStorage.GetItemAsync<KONSolutions.Shared.Models.Auth.UsuarioSesion>("usuarioSesion");
             if (sesion is not null) codUsuario = sesion.COD_USUARIO;
         }
-        catch { }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
 
         var entry = new
         {
@@ -65,7 +65,7 @@ public class AccessLogService
         if (_persistirEnApi)
         {
             try { await _http.PostAsJsonAsync(ApiRoutes.Developer.AccessLog, entry); }
-            catch { }
+            catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
         }
     }
 }

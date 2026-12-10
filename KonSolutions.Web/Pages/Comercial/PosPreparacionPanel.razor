@@ -1,0 +1,422 @@
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Comercial
+@implements IDisposable
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject IDialogService DialogService
+@inject ErrorLogService ErrorLog
+@inject Blazored.LocalStorage.ILocalStorageService LocalStorage
+@inject IJSRuntime JS
+
+@* Pestana Preparacion: una sub pestana por cada proceso de las zonas del local (Cocina, Bar...: dinamico) con las lineas enviadas, en preparacion y listas; y un panel con las familias de la carta que no tienen proceso. *@
+<div data-panel="preparacion" data-expandido="@(_expandido ? "1" : "0")" style="@(_expandido ? "position:fixed;inset:0;z-index:1200;overflow:auto;padding:12px 16px;background:var(--paper);" : "")">
+    @if (_procesos.Count == 0 && _cargado)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2" data-aviso="sin-procesos">Ninguna zona del local tiene un proceso (Cocina, Bar...). Asígnalo en Sucursales > Zonificación.</MudAlert>
+    }
+    @* arriba: que estados se quieren ver en el panel (solo los que le corresponden por su cargo) *@
+    <div class="d-flex align-center gap-1 mb-2 flex-wrap" data-selector-estados="1">
+        <MudText Typo="Typo.caption" Style="opacity:.7;margin-right:4px;">Ver:</MudText>
+        @foreach (var a in _visibles)
+        {
+            var al = a; var on = Mostrados.Contains(al); var col = ColorEstado(al); var tit = (on ? "Ocultar " : "Mostrar ") + PosReglas.TituloEstado(al); var aria = on ? "true" : "false";
+            <button type="button" @onclick="@(() => ToggleEstado(al))" aria-pressed="@aria" data-estado-sel="@al" title="@tit"
+                    style="@($"cursor:pointer;font-weight:700;font-size:.78rem;padding:2px 10px;border-radius:12px;border:2px solid {col.Fondo};background:{(on ? col.Fondo : "transparent")};color:{(on ? col.Texto : col.Fondo)};")">@PosReglas.TituloEstado(al) (@_lineas.Count(l => l.COD_ESTADO_ALIAS == al))</button>
+        }
+        @if (_visibles.Count > 1 && Mostrados.Count < _visibles.Count) { <MudButton Variant="Variant.Text" Size="Size.Small" Style="@EstilosBoton.CancelarPlano" OnClick="MostrarTodos" data-accion="estados-todos">Todos</MudButton> }
+    </div>
+    <div class="d-flex align-center gap-2 mb-2 flex-wrap" data-subtabs="1">
+        @if (Cfg is { } cf) { <MudText Typo="Typo.caption" Class="mono" Style="opacity:.6;" data-config-resumen="1">cada @cf.NUM_SEGUNDOS_ACTUALIZA s · ámbar @cf.NUM_MIN_AMBAR min · rojo @cf.NUM_MIN_ROJO min</MudText> }
+        <MudSpacer />
+        @foreach (var p in _procesos)
+        {
+            var pr = p;
+            <MudButton Variant="@(_proceso == pr.COD_PROCESO ? Variant.Filled : Variant.Outlined)" Style="@(_proceso == pr.COD_PROCESO ? EstilosBoton.Confirmar : EstilosBoton.Contorno)" Size="Size.Small" OnClick="@(() => Elegir(pr.COD_PROCESO))" data-subtab="@pr.COD_PROCESO">@pr.DES_PROCESO · @(pr.NUM_ENVIADAS + pr.NUM_EN_PREPARACION + pr.NUM_LISTAS)</MudButton>
+        }
+        <MudIconButton Icon="@(_expandido ? Icons.Material.Filled.FullscreenExit : Icons.Material.Filled.Fullscreen)" Size="Size.Small" Style="color:var(--boton-backcolor,var(--ink));" OnClick="Expandir" title="@(_expandido ? "Salir de pantalla completa" : "Expandir el panel a toda la pantalla")" data-accion="expandir" />
+        <MudIconButton Icon="@Icons.Material.Filled.ZoomOut" Size="Size.Small" Style="color:var(--boton-backcolor,var(--ink));" Disabled="@(_zoomEf <= PosReglas.ZoomPanelMin + 0.001)" OnClick="@(() => CambiarZoom(-0.1))" title="Alejar el panel" data-accion="zoom-menos" />
+        <MudButton Variant="Variant.Text" Size="Size.Small" Style="@EstilosBoton.CancelarPlano" OnClick="@(() => CambiarZoom(null))" title="@(_zoomManual is null ? "Zoom automático: se ajusta solo según las fichas" : "Volver al zoom automático")" data-accion="zoom-reset"><span data-zoom="1">@(_zoomManual is null ? "Auto · " : "")@((int)Math.Round(_zoomEf * 100)) %</span></MudButton>
+        <MudIconButton Icon="@Icons.Material.Filled.ZoomIn" Size="Size.Small" Style="color:var(--boton-backcolor,var(--ink));" Disabled="@(_zoomEf >= PosReglas.ZoomPanelMax - 0.001)" OnClick="@(() => CambiarZoom(0.1))" title="Acercar el panel" data-accion="zoom-mas" />
+        <MudIconButton Icon="@Icons.Material.Filled.Settings" Size="Size.Small" Style="color:var(--boton-backcolor,var(--ink));" Disabled="@(Cfg is null)" OnClick="Configurar" title="Configurar actualización y tiempos de espera" data-accion="configurar-preparacion" />
+        <MudButton Variant="Variant.Outlined" Style="@EstilosBoton.Contorno" Size="Size.Small" OnClick="CargarTodo" data-accion="actualizar-preparacion">Actualizar</MudButton>
+    </div>
+    @if (_sinProceso.Count > 0)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" data-panel="sin-proceso">
+            <b>Familias sin proceso asociado</b>: no aparecen en ninguna sub pestaña. Asigna el proceso en Familias de productos.
+            <div class="d-flex flex-wrap gap-1 mt-1">
+                @foreach (var f in _sinProceso)
+                {
+                    <MudChip T="string" Size="Size.Small" Color="@(f.NUM_LINEAS_ESPERAN > 0 ? Color.Error : Color.Default)" data-familia-sin-proceso="@f.COD_FAMILIA_PRODUCTO">@f.DES_FAMILIA_PRODUCTO@(f.NUM_LINEAS_ESPERAN > 0 ? $" · {f.NUM_LINEAS_ESPERAN} esperando" : "")</MudChip>
+                }
+            </div>
+        </MudAlert>
+    }
+    @if (_proceso is not null)
+    {
+        @if (_sel.Count > 0)
+        {
+            var selL = SelLineas(); var comun = selL.Select(x => x.COD_ESTADO_ALIAS).Distinct().ToList();
+            <div class="d-flex align-center gap-2 flex-wrap mb-2 pa-2" style="background:var(--boton-backcolor,var(--ink));color:var(--boton-forecolor,var(--paper));border-radius:8px;" data-seleccion="1">
+                <span><b data-sel-n="1">@selL.Count</b> @(selL.Count == 1 ? "seleccionada" : "seleccionadas")</span>
+                <MudSpacer />
+                @if (comun.Count > 1) { <span style="font-size:.85rem;" data-aviso="sel-mixta">Elige fichas del mismo estado para pasarlas juntas.</span> }
+                else if (comun.Count == 1)
+                {
+                    @foreach (var ac in PosReglas.AccionesPreparacion(comun[0]).Where(a => a.Destino != "ANU"))
+                    {
+                        var d = ac.Destino;
+                        <MudButton Size="Size.Small" Variant="Variant.Filled" Style="@EstilosBoton.Contraste" Disabled="@_pasandoSel" OnClick="@(() => PasarSeleccion(d))" data-accion="@("sel-paso-" + d)">@ac.Texto</MudButton>
+                    }
+                }
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Style="color:inherit;border-color:currentColor;font-weight:700;" OnClick="LimpiarSel" data-accion="sel-limpiar">Quitar selección</MudButton>
+            </div>
+        }
+        <div style="@($"display:grid;grid-template-columns:{PlantillaColumnas()};gap:8px;align-items:start;zoom:{_zoomEf.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)};")" data-columnas="1" data-zoom-efectivo="@_zoomEf.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)">
+            @foreach (var col in ColsVisibles.Select(a => (a, PosReglas.TituloEstado(a))))
+            {
+                var c = col;
+                var items = _lineas.Where(l => l.COD_ESTADO_ALIAS == c.Item1).ToList();
+                var nCols = ColumnasDe(c.Item1);
+                    <div class="pa-2" style="@($"border:1px solid {ColorEstado(c.Item1).Fondo};min-height:120px;border-radius:4px;{EstiloDestino(c.Item1, ColorEstado(c.Item1).Fondo)}")" data-columna="@c.Item1" data-destino="@(PuedeSoltar(c.Item1) ? "1" : "0")" @ondragover="@(() => { })" @ondragover:preventDefault="@PuedeSoltar(c.Item1)" @ondrop="@(() => Soltar(c.Item1))">
+                        <div class="mb-2 px-2 py-1" style="@($"background:{ColorEstado(c.Item1).Fondo};color:{ColorEstado(c.Item1).Texto};border-radius:4px;font-weight:700;")" data-ficha="@c.Item1"><MudText Typo="Typo.subtitle2" Style="color:inherit;font-weight:700;">@c.Item2 <span data-n="@c.Item1">(@items.Count)</span></MudText></div>
+                        @if (items.Count == 0) { <MudText Typo="Typo.caption" Style="opacity:.6;">Sin líneas.</MudText> }
+                        <div style="@($"column-count:{nCols};column-gap:8px;")" data-fichas="@c.Item1" data-subcolumnas="@nCols">
+                        @foreach (var l in items)
+                        {
+                            var ln = l;
+                            var acciones = PosReglas.AccionesPreparacion(ln.COD_ESTADO_ALIAS);
+                            <div data-ficha-arrastre="@TextoArrastre(ln)" class="pa-2 mb-2" draggable="@(acciones.Count > 0 ? "true" : "false")" @ondragstart="@(() => _arrastrando = acciones.Count > 0 ? ln : null)" @ondragend="@(() => _arrastrando = null)" style="@(acciones.Count > 0 ? "cursor:grab;" : "")break-inside:avoid;border:1px solid var(--line);border-left:12px solid @ColorEstado(ln.COD_ESTADO_ALIAS).Fondo;border-radius:4px;" data-linea="@ln.NUM_PEDIDO_COMERCIAL-@ln.NUM_SECUENCIA">
+                                <div class="d-flex justify-space-between"><span class="d-inline-flex align-center gap-1">@if (acciones.Count > 0 && ln.COD_ESTADO_ALIAS != "ANU") { <input type="checkbox" checked="@EstaSel(ln)" @onchange="@(() => AlternarSel(ln))" @onclick:stopPropagation="true" title="Seleccionar para pasar varias fichas a la vez" data-seleccionar="@ClaveSel(ln)" style="width:16px;height:16px;cursor:pointer;" /> }<b>@ln.DES_UNIDAD_COMERCIAL</b></span><span class="mono" style="color:@PosReglas.ColorEspera(ln, Cfg?.NUM_MIN_AMBAR ?? 10, Cfg?.NUM_MIN_ROJO ?? 20);" data-espera="1">@PosReglas.TextoEspera(ln.NUM_MINUTOS)</span></div>
+                                @if (!string.IsNullOrWhiteSpace(ln.DES_MOZO)) { <div style="opacity:.8;font-size:.8rem;" data-mozo-linea="1">Mozo: @ln.DES_MOZO</div> }
+                                <div data-producto="1">@ln.CAN_PRODUCTO.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) × @ln.DES_PRODUCTO@if (ln.NUM_COMPONENTE > 0 && !string.IsNullOrWhiteSpace(ln.DES_PRODUCTO_COMBO)) { <span style="opacity:.7;font-size:.8rem;" data-combo-origen="1"> · del combo @ln.DES_PRODUCTO_COMBO</span> }</div>
+                                @if (!string.IsNullOrWhiteSpace(ln.DES_MODIFICADORES)) { <div style="color:#d32f2f;font-weight:600;font-size:.9rem;" data-modificadores="1">@ln.DES_MODIFICADORES</div> }
+                                @if (PosReglas.Observacion(ln.DES_PREPARACION) is { Length: > 0 } obs) { <div style="color:#d32f2f;font-weight:600;font-size:.9rem;font-style:italic;background:var(--paper-2,rgba(0,0,0,.05));border-radius:3px;padding:2px 6px;margin-top:2px;" data-nota="1"><b>Obs.:</b> @obs</div> }
+                                @if (ln.COD_ESTADO_ALIAS is not ("SER" or "ANU"))
+                                {
+                                    <div class="d-flex justify-end mt-1" data-observacion-linea="1">
+                                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Style="@EstilosBoton.Contorno" StartIcon="@Icons.Material.Filled.EditNote" OnClick="@(() => Observar(ln))" data-accion="observacion">Observación</MudButton>
+                                    </div>
+                                }
+                                @if (acciones.Count > 0)
+                                {
+                                    <div class="d-flex flex-wrap gap-1 mt-1 justify-end" data-acciones-linea="1">
+                                        @foreach (var ac in acciones)
+                                        {
+                                            var a = ac;
+                                            <MudButton Size="Size.Small" Variant="@(a.Destino == "ANU" ? Variant.Filled : a.Texto.StartsWith("Regresar") || a.Texto == "Restaurar" ? Variant.Outlined : Variant.Filled)" Color="Color.Default" Style="@(a.Destino == "ANU" ? EstilosBoton.Anular : a.Texto.StartsWith("Regresar") || a.Texto == "Restaurar" ? EstilosBoton.Contorno : EstilosBoton.Confirmar)" OnClick="@(() => Pasar(ln, a.Destino))" data-accion="@("paso-" + a.Destino)">@a.Texto</MudButton>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        }
+                        </div>
+                    </div>
+            }
+        </div>
+        @if (Mostrados.Contains("ANU"))
+        {
+            var anu = _lineas.Where(l => l.COD_ESTADO_ALIAS == "ANU").ToList();
+            var cAnu = ColorEstado("ANU");
+            <div style="@($"position:sticky;bottom:0;z-index:5;margin-top:10px;background:var(--paper);border-top:3px solid {cAnu.Fondo};padding:6px 0 4px;{EstiloDestino("ANU", cAnu.Fondo)}")" data-anuladas="1" data-destino="@(PuedeSoltar("ANU") ? "1" : "0")" @ondragover="@(() => { })" @ondragover:preventDefault="@PuedeSoltar("ANU")" @ondrop="@(() => Soltar("ANU"))">
+                <div class="px-2 py-1 mb-1" style="@($"background:{cAnu.Fondo};color:{cAnu.Texto};border-radius:4px;font-weight:700;")" data-ficha="ANU"><MudText Typo="Typo.subtitle2" Style="color:inherit;font-weight:700;">@PosReglas.TituloEstado("ANU") <span data-n="ANU">(@anu.Count)</span></MudText></div>
+                @if (anu.Count == 0) { <MudText Typo="Typo.caption" Style="opacity:.6;">Sin líneas anuladas.</MudText> }
+                <div style="display:flex;flex-wrap:wrap;gap:6px;max-height:150px;overflow:auto;" data-anuladas-lista="1">
+                    @foreach (var l in anu)
+                    {
+                        var ln = l; var idLinea = ln.NUM_COMPONENTE > 0 ? $"{ln.NUM_PEDIDO_COMERCIAL}-{ln.NUM_SECUENCIA}-{ln.NUM_COMPONENTE}" : $"{ln.NUM_PEDIDO_COMERCIAL}-{ln.NUM_SECUENCIA}";
+                        <div data-ficha-arrastre="@TextoArrastre(ln)" class="pa-2" draggable="true" @ondragstart="@(() => _arrastrando = ln)" @ondragend="@(() => _arrastrando = null)" style="@($"cursor:grab;min-width:250px;max-width:340px;flex:1 1 250px;border:1px solid {cAnu.Fondo};border-left:12px solid {cAnu.Fondo};border-radius:4px;")" data-linea="@idLinea">
+                            <div class="d-flex justify-space-between align-center gap-2">
+                                <div style="min-width:0;">
+                                    <div><b>@ln.DES_UNIDAD_COMERCIAL</b> · <span data-producto="1">@ln.CAN_PRODUCTO.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) × @ln.DES_PRODUCTO@if (ln.NUM_COMPONENTE > 0 && !string.IsNullOrWhiteSpace(ln.DES_PRODUCTO_COMBO)) { <span style="opacity:.7;font-size:.8rem;" data-combo-origen="1"> · del combo @ln.DES_PRODUCTO_COMBO</span> }</span></div>
+                                    <div style="font-size:.85rem;" data-motivo="1"><b>Motivo:</b> @(string.IsNullOrWhiteSpace(ln.DES_MOTIVO) ? "sin motivo registrado" : ln.DES_MOTIVO)</div>
+                                </div>
+                                @foreach (var ac in PosReglas.AccionesPreparacion("ANU"))
+                                {
+                                    var a = ac;
+                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Style="@EstilosBoton.Contorno" OnClick="@(() => Pasar(ln, a.Destino))" data-accion="@("paso-" + a.Destino)">@a.Texto</MudButton>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    private List<PosPreparacionProceso> _procesos = new();
+    private List<PosPreparacionLinea> _lineas = new();
+    private List<PosFamiliaSinProceso> _sinProceso = new();
+    /// <summary>Estados (alias) que ve el usuario en el tablero, segun sus cargos.</summary>
+    private List<string> _visibles = PosReglas.EstadosTableroPorDefecto.ToList();
+    private Dictionary<string, PosEstadoVisible> _estadosInfo = new();
+    /// <summary>Colores del estado tal como se mantienen en Estados (los de siempre si no vienen).</summary>
+    private (string Fondo, string Texto) ColorEstado(string alias)
+        => _estadosInfo.TryGetValue(alias, out var e) ? (string.IsNullOrWhiteSpace(e.DES_BACKCOLOR) ? PosReglas.ColorEstadoPorDefecto(alias) : e.DES_BACKCOLOR!, string.IsNullOrWhiteSpace(e.DES_FORECOLOR) ? "#ffffff" : e.DES_FORECOLOR!) : (PosReglas.ColorEstadoPorDefecto(alias), "#ffffff");
+    private string? _proceso;
+    private bool _cargado;
+    private System.Threading.Timer? _timer;
+    private int _segTimer;
+    private PosPreparacionProceso? Cfg => _procesos.FirstOrDefault(p => p.COD_PROCESO == _proceso);
+
+    // el zoom del panel es propio (no el de la aplicacion): automatico por defecto (se ajusta solo a la cantidad de fichas) o fijado por el usuario; se recuerda en este navegador
+    private const string ZoomClave = "pos_preparacion_zoom";
+    private double? _zoomManual;                       // null = automatico
+    private double _zoomEf = 1.0;                      // el zoom que se aplica
+    private int[] _cols = Array.Empty<int>();          // columnas de cada estado visible
+    private double _ancho = 1500, _alto = 800;         // area visible (la mide posEstacion.js)
+    private DotNetObjectReference<PosPreparacionPanel>? _ref;
+    private bool _expandido;
+
+    /// <summary>Expande el panel a toda la pantalla (y, si el navegador lo permite, pide pantalla completa real); al salir se vuelve al tamano de siempre.</summary>
+    private async Task Expandir()
+    {
+        _expandido = !_expandido;
+        try { await JS.InvokeVoidAsync("posEstacion.pantallaCompleta", _expandido); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+        await MedirAsync();
+    }
+
+    protected override async Task OnInitializedAsync() { await CargarZoom(); await CargarEstadosElegidos(); await CargarTodo(); Recalcular(); }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try { _ref = DotNetObjectReference.Create(this); await JS.InvokeVoidAsync("posEstacion.registrar", _ref); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+        await MedirAsync();
+    }
+
+    [JSInvokable] public async Task OnVentana() { await MedirAsync(); }
+
+    private async Task MedirAsync()
+    {
+        try
+        {
+            var m = await JS.InvokeAsync<double[]>("posEstacion.medir");
+            if (m is { Length: >= 2 } && m[0] > 300 && m[1] > 300) { _ancho = m[0]; _alto = m[1]; }
+        }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+        Recalcular(); await InvokeAsync(StateHasChanged);
+    }
+
+    /// <summary>Reparte las fichas de cada estado en columnas segun el alto disponible y ajusta el zoom (automatico) para que todas entren en el ancho: asi aguanta los momentos de mucha demanda.</summary>
+    private void Recalcular()
+    {
+        var altos = ColsVisibles.Select(a => _lineas.Where(l => l.COD_ESTADO_ALIAS == a).Sum(PosReglas.AltoFicha)).ToList();
+        // expandido ocupa toda la pantalla: sin menus ni pestanas, queda mas alto y mas ancho para las fichas
+        var area = Math.Max(300, _ancho - (_expandido ? 32 : 48)); var reservado = (_expandido ? 100.0 : PosReglas.AltoReservado) + (Mostrados.Contains("ANU") ? 120 : 0);      // la franja de Anuladas abajo le quita alto a las columnas
+        if (_zoomManual is { } z) { _zoomEf = z; _cols = PosReglas.ColumnasPorEstado(altos, _alto, z, reservado); }
+        else { var aj = PosReglas.AjusteAutomatico(altos, area, _alto, reservado); _zoomEf = aj.Zoom; _cols = aj.Columnas; }
+    }
+
+    /// <summary>Los estados que van en columnas: Anuladas va aparte, en una franja transversal abajo.</summary>
+    private List<string> ColsVisibles => Mostrados.Where(a => a != "ANU").ToList();
+
+    // que estados se ven: los que el usuario elige arriba entre los que le corresponden por su cargo (se recuerda en este navegador)
+    private const string EstadosClave = "pos_preparacion_estados";
+    private HashSet<string>? _elegidos;                // null = todos los que le corresponden
+    private List<string> Mostrados { get { var m = _visibles.Where(a => _elegidos is null || _elegidos.Contains(a)).ToList(); return m.Count > 0 ? m : _visibles.ToList(); } }
+
+    private async Task CargarEstadosElegidos()
+    {
+        try { var v = await LocalStorage.GetItemAsync<string>(EstadosClave); if (!string.IsNullOrWhiteSpace(v) && v != "todos") _elegidos = v.Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+    }
+
+    private async Task ToggleEstado(string alias)
+    {
+        var actuales = Mostrados.ToHashSet();
+        if (!actuales.Remove(alias)) actuales.Add(alias); else if (actuales.Count == 0) return;      // siempre queda al menos uno
+        _elegidos = actuales.Count == _visibles.Count ? null : actuales;
+        Recalcular();
+        try { await LocalStorage.SetItemAsync(EstadosClave, _elegidos is null ? "todos" : string.Join(",", _elegidos)); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+    }
+
+    private Task MostrarTodos() => ToggleTodos();
+    private async Task ToggleTodos() { _elegidos = null; Recalcular(); try { await LocalStorage.SetItemAsync(EstadosClave, "todos"); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); } }
+
+    // arrastrar y soltar: una ficha se suelta en la columna del estado al que puede pasar (las mismas acciones de sus botones)
+    private PosPreparacionLinea? _arrastrando;
+    // ---- seleccion de varias fichas para pasarlas juntas al siguiente estado (un combo pregunta si pasan todos sus productos)
+    private readonly HashSet<string> _sel = new();
+    private bool _pasandoSel;
+    private static string ClaveSel(PosPreparacionLinea l) => $"{l.NUM_PEDIDO_COMERCIAL}|{l.NUM_SECUENCIA}|{l.NUM_COMPONENTE}";
+    private bool EstaSel(PosPreparacionLinea l) => _sel.Contains(ClaveSel(l));
+    private void AlternarSel(PosPreparacionLinea l) { if (!_sel.Remove(ClaveSel(l))) _sel.Add(ClaveSel(l)); }
+    private void LimpiarSel() => _sel.Clear();
+    private List<PosPreparacionLinea> SelLineas() => _lineas.Where(l => _sel.Contains(ClaveSel(l))).ToList();
+
+    private async Task PasarSeleccion(string destino)
+    {
+        var sel = SelLineas(); if (sel.Count == 0) return;
+        _pasandoSel = true;
+        try
+        {
+            var objetivo = sel.ToList(); bool? todoRecordado = null;
+            // los componentes de un combo: se pregunta una vez por combo si pasan tambien los demas productos que lo componen
+            var combos = sel.Where(l => l.NUM_COMPONENTE > 0).GroupBy(l => (l.NUM_PEDIDO_COMERCIAL, l.NUM_SECUENCIA)).ToList();
+            var porPreguntar = combos.Select(g => (g, otros: _lineas.Where(x => x.NUM_PEDIDO_COMERCIAL == g.Key.NUM_PEDIDO_COMERCIAL && x.NUM_SECUENCIA == g.Key.NUM_SECUENCIA && x.NUM_COMPONENTE > 0 && x.COD_ESTADO_ALIAS == g.First().COD_ESTADO_ALIAS && !_sel.Contains(ClaveSel(x))).ToList())).Where(t => t.otros.Count > 0).ToList();
+            for (var i = 0; i < porPreguntar.Count; i++)
+            {
+                var (g, otros) = porPreguntar[i]; bool todo;
+                if (todoRecordado is { } r) todo = r;
+                else
+                {
+                    var p = g.First();
+                    var dlg = await DialogService.ShowAsync<PosPasarComboDialog>("Pasar de estado", new DialogParameters { ["Producto"] = string.Join(", ", g.Select(x => x.DES_PRODUCTO)), ["Combo"] = p.DES_PRODUCTO_COMBO ?? "", ["Mesa"] = p.DES_UNIDAD_COMERCIAL ?? "", ["Otros"] = otros.Select(x => x.DES_PRODUCTO ?? "").ToList(), ["Restantes"] = porPreguntar.Count - i - 1 }, new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true });
+                    var res = await dlg.Result;
+                    if (res is null || res.Canceled || res.Data is not PosPasarComboDialog.Respuesta rp) return;       // Cancelar: no se pasa nada
+                    todo = rp.Todo; if (rp.AplicarATodos) todoRecordado = rp.Todo;
+                }
+                if (todo) objetivo.AddRange(otros);
+            }
+            foreach (var l in objetivo)
+            {
+                var dto = new PosLineaEstadoDto { COD_CLASE_OPERACION = l.COD_CLASE_OPERACION, COD_TIPO_OPERACION = l.COD_TIPO_OPERACION, NUM_PEDIDO_COMERCIAL = l.NUM_PEDIDO_COMERCIAL, NUM_SECUENCIA = l.NUM_SECUENCIA, NUM_COMPONENTE = l.NUM_COMPONENTE, COD_ESTADO_ALIAS = destino };
+                var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/linea/estado", dto);
+                if (resp.IsSuccessStatusCode) continue;
+                string cuerpo = ""; try { cuerpo = await resp.Content.ReadAsStringAsync(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+                if (cuerpo.Contains("no puede pasar de ese estado", StringComparison.OrdinalIgnoreCase)) continue;       // ya habia cambiado: no es un error para quien opera
+                await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosPreparacionPanel), nameof(PasarSeleccion), "No se pudo cambiar el estado de las fichas"); break;
+            }
+            _sel.Clear(); await CargarTodo();
+        }
+        finally { _pasandoSel = false; }
+    }
+
+    private static string TextoArrastre(PosPreparacionLinea l) => $"{l.DES_UNIDAD_COMERCIAL} · {l.CAN_PRODUCTO.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)} × {l.DES_PRODUCTO}";
+    private bool PuedeSoltar(string alias) => _arrastrando is { } l && l.COD_ESTADO_ALIAS != alias && PosReglas.AccionesPreparacion(l.COD_ESTADO_ALIAS).Any(a => a.Destino == alias);
+    private string EstiloDestino(string alias, string color)
+        => _arrastrando is null ? "" : PuedeSoltar(alias) ? $"outline:3px dashed {color};outline-offset:-3px;" : "opacity:.5;";
+    private async Task Soltar(string alias)
+    {
+        var l = _arrastrando; _arrastrando = null;
+        if (l is null || !PosReglas.AccionesPreparacion(l.COD_ESTADO_ALIAS).Any(a => a.Destino == alias)) return;
+        await Pasar(l, alias);
+    }
+
+    private int ColumnasDe(string alias) { var i = ColsVisibles.IndexOf(alias); return i >= 0 && i < _cols.Length ? _cols[i] : 1; }
+
+    private string PlantillaColumnas()
+        => string.Join(" ", ColsVisibles.Select((a, i) => { var c = ColumnasDe(a); return $"minmax({(int)(c * PosReglas.FichaAncho + (c - 1) * PosReglas.FichaSeparacion + 16)}px,{c}fr)"; }));
+
+    private async Task CargarZoom()
+    {
+        try
+        {
+            var v = await LocalStorage.GetItemAsync<string>(ZoomClave);
+            if (double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var z) && z >= PosReglas.ZoomPanelMin && z <= PosReglas.ZoomPanelMax) _zoomManual = Math.Round(z, 2);
+        }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+    }
+
+    /// <summary>delta = +-0.1 sobre el zoom que se ve (queda fijo); null = volver al automatico.</summary>
+    private async Task CambiarZoom(double? delta)
+    {
+        _zoomManual = delta is null ? null : Math.Clamp(Math.Round(_zoomEf + delta.Value, 1), PosReglas.ZoomPanelMin, PosReglas.ZoomPanelMax);
+        Recalcular();
+        try { await LocalStorage.SetItemAsync(ZoomClave, _zoomManual is { } z ? z.ToString(System.Globalization.CultureInfo.InvariantCulture) : "auto"); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+    }
+
+    public void Dispose() { _timer?.Dispose(); try { if (_expandido) _ = JS.InvokeVoidAsync("posEstacion.pantallaCompleta", false); _ = JS.InvokeVoidAsync("posEstacion.quitar"); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); } _ref?.Dispose(); }
+
+    /// <summary>La actualizacion automatica sigue los segundos configurados del proceso que se esta viendo.</summary>
+    private void ArmaTimer()
+    {
+        var seg = Cfg?.NUM_SEGUNDOS_ACTUALIZA ?? 20;
+        if (_timer is not null && seg == _segTimer) return;
+        _timer?.Dispose(); _segTimer = seg;
+        _timer = new System.Threading.Timer(async _ => { try { await InvokeAsync(async () => { await CargarTodo(); StateHasChanged(); }); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); } }, null, TimeSpan.FromSeconds(seg), TimeSpan.FromSeconds(seg));
+    }
+
+    private async Task Configurar()
+    {
+        if (Cfg is null) return;
+        var dlg = await DialogService.ShowAsync<PosPreparacionConfigDialog>("Configurar preparación", new DialogParameters { ["Proceso"] = Cfg }, new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true });
+        var res = await dlg.Result;
+        if (res is { Canceled: false }) await CargarTodo();
+    }
+
+    private async Task<T?> Leer<T>(string url)
+    {
+        var resp = await Http.GetAsync(url);
+        return resp.IsSuccessStatusCode ? (await resp.Content.ReadFromJsonAsync<ApiResponse<T>>())!.Data : default;
+    }
+
+    private async Task CargarTodo()
+    {
+        _procesos = await Leer<List<PosPreparacionProceso>>($"{ApiRoutes.Comercial.Pos}/preparacion/procesos") ?? new();
+        _sinProceso = await Leer<List<PosFamiliaSinProceso>>($"{ApiRoutes.Comercial.Pos}/preparacion/sin-proceso") ?? new();
+        if (_proceso is null || !_procesos.Any(p => p.COD_PROCESO == _proceso)) _proceso = _procesos.FirstOrDefault()?.COD_PROCESO;
+        await CargarLineas();
+        _cargado = true;
+        ArmaTimer();
+    }
+
+    private async Task CargarLineas()
+    {
+        if (_proceso is null) { _lineas = new(); return; }
+        // los estados que ve el usuario dependen del proceso (cargo + proceso + estado)
+        var vis = await Leer<List<PosEstadoVisible>>($"{ApiRoutes.Comercial.Pos}/preparacion/estados?proceso={Uri.EscapeDataString(_proceso)}");
+        _estadosInfo = (vis ?? new()).ToDictionary(v => v.COD_ESTADO_ALIAS, v => v);
+        _visibles = vis is { Count: > 0 } ? vis.OrderBy(v => v.NUM_ORDEN).Select(v => v.COD_ESTADO_ALIAS).ToList() : PosReglas.EstadosTableroPorDefecto.ToList();
+        _lineas = await Leer<List<PosPreparacionLinea>>($"{ApiRoutes.Comercial.Pos}/preparacion?proceso={Uri.EscapeDataString(_proceso)}") ?? new();
+        _sel.RemoveWhere(k => !_lineas.Any(l => ClaveSel(l) == k));          // lo seleccionado que ya cambio de estado o desaparecio sale de la seleccion
+        Recalcular();
+    }
+
+    private async Task Elegir(string cod) { _proceso = cod; await CargarLineas(); ArmaTimer(); }
+
+    /// <summary>Agrega una observacion a la linea (texto libre o una rapida) sin cambiar su estado.</summary>
+    private async Task Observar(PosPreparacionLinea l)
+    {
+        var rapidas = await Leer<List<PosObservacionRapida>>($"{ApiRoutes.Comercial.Pos}/observaciones-rapidas") ?? new();
+        var dlg = await DialogService.ShowAsync<PosObservacionDialog>("Observación", new DialogParameters { ["Producto"] = $"{l.DES_PRODUCTO}{(string.IsNullOrEmpty(l.DES_UNIDAD_COMERCIAL) ? "" : " · " + l.DES_UNIDAD_COMERCIAL)}", ["Rapidas"] = rapidas }, new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true });
+        var res = await dlg.Result;
+        if (res is null || res.Canceled || res.Data is not string texto || string.IsNullOrWhiteSpace(texto)) return;
+        var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/linea/observacion", new PosLineaObservacionDto { COD_CLASE_OPERACION = l.COD_CLASE_OPERACION, COD_TIPO_OPERACION = l.COD_TIPO_OPERACION, NUM_PEDIDO_COMERCIAL = l.NUM_PEDIDO_COMERCIAL, NUM_SECUENCIA = l.NUM_SECUENCIA, DES_OBSERVACION = texto });
+        if (!resp.IsSuccessStatusCode) { await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosPreparacionPanel), nameof(Observar), "No se pudo agregar la observación"); return; }
+        await CargarTodo();
+    }
+
+    private async Task Pasar(PosPreparacionLinea l, string destino)
+    {
+        short? motivo = null; var numComponente = l.NUM_COMPONENTE;
+        if (destino == "ANU")
+        {
+            // un componente de combo: se pregunta si se anula solo ese o todo el combo
+            if (l.NUM_COMPONENTE > 0)
+            {
+                var todo = await DialogService.ShowMessageBox("Anular", $"{l.DES_PRODUCTO} es parte del combo {l.DES_PRODUCTO_COMBO}{(string.IsNullOrEmpty(l.DES_UNIDAD_COMERCIAL) ? "" : " de " + l.DES_UNIDAD_COMERCIAL)}. ¿Anulas todo el combo o solo este producto?", yesText: "Todo el combo", noText: "Solo este", cancelText: "Cancelar");
+                if (todo is null) return;
+                if (todo == true) numComponente = 0;
+            }
+            var texto = $"¿Anular {(numComponente > 0 ? l.DES_PRODUCTO + " (del combo " + l.DES_PRODUCTO_COMBO + ")" : l.NUM_COMPONENTE > 0 ? "todo el combo " + l.DES_PRODUCTO_COMBO : l.DES_PRODUCTO)}{(string.IsNullOrEmpty(l.DES_UNIDAD_COMERCIAL) ? "" : " de " + l.DES_UNIDAD_COMERCIAL)}?";
+            // con un tipo de motivo configurado (Configuracion General > Restaurante) el motivo es obligatorio
+            var motivos = await Leer<List<PosMotivoAnulacion>>($"{ApiRoutes.Comercial.Pos}/motivos-anulacion");
+            if (motivos is { Count: > 0 })
+            {
+                var dlg = await DialogService.ShowAsync<PosAnularMotivoDialog>("Anular", new DialogParameters { ["Texto"] = texto, ["Motivos"] = motivos }, new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true });
+                var res = await dlg.Result;
+                if (res is null || res.Canceled || res.Data is not short m) return;
+                motivo = m;
+            }
+            else
+            {
+                var ok = await DialogService.ShowMessageBox("Anular", texto, yesText: "Anular", cancelText: "No");
+                if (ok != true) return;
+            }
+        }
+        var dto = new PosLineaEstadoDto { COD_CLASE_OPERACION = l.COD_CLASE_OPERACION, COD_TIPO_OPERACION = l.COD_TIPO_OPERACION, NUM_PEDIDO_COMERCIAL = l.NUM_PEDIDO_COMERCIAL, NUM_SECUENCIA = l.NUM_SECUENCIA, NUM_COMPONENTE = numComponente, COD_ESTADO_ALIAS = destino, COD_MOTIVO = motivo };
+        var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/linea/estado", dto);
+        if (!resp.IsSuccessStatusCode)
+        {
+            // la ficha ya habia cambiado de estado (otro puesto, doble clic o la actualizacion automatica): no es un error para quien opera; se refresca el panel y listo
+            string cuerpo = ""; try { cuerpo = await resp.Content.ReadAsStringAsync(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+            if (cuerpo.Contains("no puede pasar de ese estado", StringComparison.OrdinalIgnoreCase)) { Snackbar.Add("La ficha ya había cambiado de estado: se actualizó el panel.", Severity.Info); await CargarTodo(); return; }
+            await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(PosPreparacionPanel), nameof(Pasar), "No se pudo cambiar el estado de la línea"); await CargarTodo(); return;
+        }
+        await CargarTodo();
+    }
+}

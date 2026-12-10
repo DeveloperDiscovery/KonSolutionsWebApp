@@ -1,0 +1,119 @@
+@page "/comercial/pos-delivery-tarifas"
+@attribute [Authorize]
+@using System.Globalization
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Comercial
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ConfigService ConfigSvc
+
+@*
+    Tarifa de delivery por distancia: tramos de km (desde, hasta], con costo fijo y costo por km adicional sobre el inicio del tramo.
+    "General" vale para todas las sucursales; si una sucursal tiene tramos propios, usa esos. El POS aplica el costo al pedido de delivery segun los km del pedido.
+*@
+<PageTitle>Tarifa de delivery · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<style>
+    .dt-tabla { border-collapse:collapse; width:100%; font-size:.85rem; }
+    .dt-tabla th, .dt-tabla td { border-bottom:1px solid var(--line); padding:4px 8px; text-align:left; }
+    .dt-tabla th { background:var(--grilla-cab-fondo,#16405f); color:var(--grilla-cab-texto,#fff); font-weight:600; }
+    .dt-tabla input, .dt-tabla select, .dt-sel { width:100%; font-size:.85rem; padding:4px 6px; border:1px solid var(--line); border-radius:3px; background:var(--paper); color:inherit; }
+</style>
+
+<div class="d-flex align-center gap-3 mb-3 flex-wrap">
+    <MudText Typo="Typo.h5">Tarifa de delivery por distancia</MudText>
+    <select class="dt-sel" style="max-width:260px;" data-campo="ambito" value="@_sucursal" @onchange="CambiarAmbito">
+        <option value="">General (todas las sucursales)</option>
+        @foreach (var s in _sucursales) { <option value="@s.Id.Trim()">@s.Texto</option> }
+    </select>
+    <MudText Typo="Typo.body2" Style="opacity:.7;" data-cambios="1">@(_sucio ? "Hay cambios sin guardar" : "Sin cambios")</MudText>
+    <MudSpacer />
+    <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Undo" Disabled="@(!_sucio || _guardando)" OnClick="CargarAsync" data-accion="descartar">Descartar</MudButton>
+    <MudButton Variant="Variant.Filled" Style="@EstilosBoton.Confirmar" StartIcon="@Icons.Material.Filled.Save" Disabled="@(!_sucio || _guardando)" OnClick="GuardarAsync" data-accion="guardar">Guardar</MudButton>
+</div>
+<MudText Typo="Typo.caption" Class="mb-2" Style="opacity:.7;display:block;">Costo = costo fijo + (km − inicio del tramo) × costo por km adicional. Los tramos son continuos: cada uno empieza donde termina el anterior; el primero en 0 y el último puede quedar sin fin.</MudText>
+@if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2" data-error="dt">@_error</MudAlert> }
+@if (_cargando) { <MudProgressLinear Indeterminate="true" /> }
+else
+{
+    <div style="overflow-x:auto;">
+    <table class="dt-tabla" data-tabla="delivery-tarifas">
+        <thead><tr><th>Desde (km)</th><th>Hasta (km)</th><th>Costo fijo</th><th>Costo por km adicional</th><th style="width:50px;"></th></tr></thead>
+        <tbody>
+            @foreach (var t in _tramos)
+            {
+                var tr = t;
+                <tr data-fila="@(_tramos.IndexOf(tr))">
+                    <td><input data-campo="desde" type="number" step="0.1" min="0" value="@N(tr.NUM_KM_DESDE)" @onchange="@(e => { tr.NUM_KM_DESDE = D(e.Value) ?? 0; _sucio = true; })" /></td>
+                    <td><input data-campo="hasta" type="number" step="0.1" min="0" placeholder="sin tope" value="@N(tr.NUM_KM_HASTA)" @onchange="@(e => { tr.NUM_KM_HASTA = D(e.Value); _sucio = true; })" /></td>
+                    <td><input data-campo="costo" type="number" step="0.01" min="0" value="@N(tr.VAL_COSTO)" @onchange="@(e => { tr.VAL_COSTO = D(e.Value) ?? 0; _sucio = true; })" /></td>
+                    <td><input data-campo="adicional" type="number" step="0.01" min="0" placeholder="0" value="@N(tr.VAL_COSTO_KM_ADICIONAL)" @onchange="@(e => { tr.VAL_COSTO_KM_ADICIONAL = D(e.Value); _sucio = true; })" /></td>
+                    <td><MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error" OnClick="@(() => Quitar(tr))" data-accion="quitar" /></td>
+                </tr>
+            }
+            @if (_tramos.Count == 0) { <tr><td colspan="5" style="opacity:.6;">@(string.IsNullOrEmpty(_sucursal) ? "Sin tramos: el delivery no se puede costear." : "Sin tramos propios: esta sucursal usa la tarifa general.")</td></tr> }
+        </tbody>
+    </table>
+    </div>
+    <MudButton Variant="Variant.Outlined" Size="Size.Small" Style="@EstilosBoton.Contorno" Class="mt-2" StartIcon="@Icons.Material.Filled.Add" OnClick="Agregar" data-accion="agregar">Agregar tramo</MudButton>
+}
+
+@code {
+    [Parameter] public string CodAplicacion { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+    private List<PosDeliveryTarifa> _tramos = new();
+    private List<ComboboxItem> _sucursales = new();
+    private string _sucursal = "";
+    private bool _cargando = true, _sucio, _guardando;
+    private string? _error;
+
+    private static string N(decimal? v) => v?.ToString("0.##", CultureInfo.InvariantCulture) ?? "";
+    private static decimal? D(object? v) => decimal.TryParse(v?.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var n) ? n : null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _sucursales = await Http.SafeGetAsync<List<ComboboxItem>>(ApiRoutes.Estandar.SucursalesCombobox) ?? new();
+        await CargarAsync();
+    }
+
+    private async Task CambiarAmbito(ChangeEventArgs e) { _sucursal = e.Value?.ToString() ?? ""; await CargarAsync(); }
+
+    private async Task CargarAsync()
+    {
+        _cargando = true; _error = null;
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<PosDeliveryTarifa>>>($"{ApiRoutes.Comercial.Pos}/delivery/tarifas?sucursal={Uri.EscapeDataString(_sucursal)}");
+            if (r is null || !r.Success || r.Data is null) { _error = r?.Message ?? "No se pudo cargar la tarifa."; return; }
+            _tramos = r.Data; _sucio = false;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _cargando = false; }
+    }
+
+    private void Agregar()
+    {
+        var ult = _tramos.OrderBy(t => t.NUM_KM_DESDE).LastOrDefault();
+        if (ult is not null && ult.NUM_KM_HASTA is null) ult.NUM_KM_HASTA = ult.NUM_KM_DESDE + 3;
+        _tramos.Add(new PosDeliveryTarifa { NUM_KM_DESDE = ult?.NUM_KM_HASTA ?? 0 }); _sucio = true;
+    }
+    private void Quitar(PosDeliveryTarifa t) { _tramos.Remove(t); _sucio = true; }
+
+    private async Task GuardarAsync()
+    {
+        _error = null; _guardando = true;
+        try
+        {
+            var dto = new PosDeliveryTarifasDto { COD_SUCURSAL = string.IsNullOrWhiteSpace(_sucursal) ? null : _sucursal, Tramos = _tramos.OrderBy(t => t.NUM_KM_DESDE).ToList() };
+            var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Comercial.Pos}/delivery/tarifas", dto);
+            ApiResponse<int>? body = null;
+            try { body = await resp.Content.ReadFromJsonAsync<ApiResponse<int>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+            if (!resp.IsSuccessStatusCode || body is null || !body.Success) { _error = body?.Message ?? $"No se pudo guardar ({(int)resp.StatusCode})."; return; }
+            Snackbar.Add($"Guardado: {body.Data} tramo(s).", Severity.Success);
+            await CargarAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _guardando = false; }
+    }
+}

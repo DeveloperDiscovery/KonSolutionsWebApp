@@ -1,0 +1,216 @@
+@page "/finanzas/conciliacion-bancaria"
+@attribute [Authorize]
+@using System.Globalization
+@using KONSolutions.Shared.Models.Finanzas
+@inject ISnackbar Snackbar
+@inject HttpClient Http
+@inject ConfigService ConfigSvc
+@inject IDialogService DialogService
+@inject AccessLogService AccessLog
+@inject ControlCambiosClientService Cambios
+@inject ShortcutService ShortcutSvc
+@implements IDisposable
+@inject ErrorLogService ErrorLog
+
+<PageTitle>Conciliación Bancaria · @ConfigSvc.Current.NombreApp</PageTitle>
+
+@* CONCILIACION BANCARIA: sube el extracto del banco a una tabla intermedia, lo cruza con las transacciones bancarias (clase BANCO) y cierra la conciliacion de la cuenta. Las reglas estan en el script 220. *@
+<div class="d-flex align-center gap-3 mb-4 grid-header-compacto">
+    <div class="grid-header-titulo">
+        <TituloPagina Fallback="Conciliación Bancaria" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        <MudText Class="mono" Style="opacity:.5;font-size:.82rem;color:var(--subtitulo-color,#6b6358);">Schema FINANZAS · @_extractos.Count extractos · @_conciliaciones.Count conciliaciones</MudText>
+    </div>
+    <AriaCombo TItem="ComboboxItem" Items="_cuentasItems" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_cuenta" ValueChanged="CambiarCuenta" Label="Cuenta bancaria" Class="mb-0" Style="min-width:300px;max-width:420px;margin-top:0;" />
+    <div class="grid-header-divider"></div>
+    <div class="d-flex gap-2">
+        <GridRefreshButton OnRefresh="Load" />
+        <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Header" OnAccion="OnAccionHeader" />
+    </div>
+</div>
+
+@if (_combosCargados && _combos.CUENTAS.Count == 0)
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" data-aviso="sin-cuentas">No hay cuentas bancarias habilitadas: créalas en Bancos y Cuentas Bancarias.</MudAlert>
+}
+
+<MudTabs Elevation="0" Rounded="false" ApplyEffectsToContainer="true" PanelClass="pt-3" @bind-ActivePanelIndex="_tab">
+    <MudTabPanel Text="Extractos" data-tab="extractos">
+        <MudPaper Elevation="0" Style="border:1px solid var(--line);">
+            <GridTabla T="ExtractoLista" Items="_extractos" Columnas="_colExtractos" Clave="conciliacion-extractos" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica" TextoVacio="Sin extractos. Sube el archivo de tu banco con Nuevo.">
+                <Acciones Context="item">
+                    <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Grilla"
+                                     OnAccion="@(b => OnAccionExtracto(item, b))" Fila="@item" Filtro="@(b => ConciliacionBancariaReglas.BotonExtracto(b.DES_METODO, item.COD_ESTADO))" />
+                </Acciones>
+            </GridTabla>
+        </MudPaper>
+    </MudTabPanel>
+    <MudTabPanel Text="Conciliaciones" data-tab="conciliaciones">
+        <MudPaper Elevation="0" Style="border:1px solid var(--line);">
+            <GridTabla T="ConciliacionLista" Items="_conciliaciones" Columnas="_colConciliaciones" Clave="conciliacion-cierres" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica" TextoVacio="Sin conciliaciones: se crea una al conciliar la primera línea de un extracto.">
+                <Acciones Context="item">
+                    <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Grilla"
+                                     OnAccion="@(b => OnAccionConciliacion(item, b))" Fila="@item" Filtro="@(b => ConciliacionBancariaReglas.BotonConciliacion(b.DES_METODO, item.COD_ESTADO))" />
+                </Acciones>
+            </GridTabla>
+        </MudPaper>
+    </MudTabPanel>
+</MudTabs>
+
+@code {
+    [Parameter] public string CodAplicacion { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+
+    private List<ExtractoLista> _extractos = new();
+    private List<ConciliacionLista> _conciliaciones = new();
+    private ConciliacionCombos _combos = new();
+    private bool _combosCargados;
+    private string _cuenta = "";
+    private int _tab;
+    private Func<Task>? _onCambio;
+
+    private List<ComboboxItem> _cuentasItems => _combos.CUENTAS.Select(c => new ComboboxItem { Id = $"{c.COD_BANCO}|{c.NUM_CUENTA_BANCARIA}", Texto = $"{c.DES_BANCO ?? c.COD_BANCO} · {c.NUM_CUENTA_BANCARIA} · {c.COD_MONEDA}" }).Prepend(new ComboboxItem { Id = "", Texto = "Todas las cuentas" }).ToList();
+
+    private IReadOnlyList<GridColumna<ExtractoLista>>? _colExtractosCache;
+    private IReadOnlyList<GridColumna<ExtractoLista>> _colExtractos => _colExtractosCache ??= new List<GridColumna<ExtractoLista>>
+    {
+        new() { Titulo = "N°", Texto = x => x.NUM_EXTRACTO.ToString("0"), Orden = x => x.NUM_EXTRACTO, Alineacion = GridAlineacion.Centro, Ancho = "80px" },
+        new() { Titulo = "Cuenta bancaria", Texto = x => $"{x.DES_BANCO ?? x.COD_BANCO} · {x.NUM_CUENTA_BANCARIA}" },
+        new() { Titulo = "Desde", Texto = x => x.FEC_DESDE?.ToString("dd/MM/yyyy"), Orden = x => x.FEC_DESDE },
+        new() { Titulo = "Hasta", Texto = x => x.FEC_HASTA?.ToString("dd/MM/yyyy"), Orden = x => x.FEC_HASTA },
+        new() { Titulo = "Saldo inicial", Texto = x => x.VAL_SALDO_INICIAL?.ToString("N2", CultureInfo.InvariantCulture), Orden = x => x.VAL_SALDO_INICIAL, Alineacion = GridAlineacion.Derecha },
+        new() { Titulo = "Saldo final", Texto = x => x.VAL_SALDO_FINAL?.ToString("N2", CultureInfo.InvariantCulture), Orden = x => x.VAL_SALDO_FINAL, Alineacion = GridAlineacion.Derecha },
+        new() { Alineacion = GridAlineacion.Derecha, Titulo = "Líneas", Texto = x => x.CAN_LINEAS.ToString(), Orden = x => x.CAN_LINEAS },
+        new() { Alineacion = GridAlineacion.Derecha, Titulo = "Pendientes", Texto = x => x.CAN_PENDIENTES.ToString(), Orden = x => x.CAN_PENDIENTES },
+        new() { Alineacion = GridAlineacion.Derecha, Titulo = "Sugeridas", Texto = x => x.CAN_SUGERIDAS.ToString(), Orden = x => x.CAN_SUGERIDAS },
+        new() { Alineacion = GridAlineacion.Derecha, Titulo = "Conciliadas", Texto = x => x.CAN_CONCILIADAS.ToString(), Orden = x => x.CAN_CONCILIADAS },
+        new() { Alineacion = GridAlineacion.Derecha, Titulo = "Ignoradas", Texto = x => x.CAN_IGNORADAS.ToString(), Orden = x => x.CAN_IGNORADAS },
+        new() { Titulo = "Archivo", Texto = x => x.NOM_ARCHIVO },
+        new() { Titulo = "Estado", Texto = x => ConciliacionBancariaReglas.TextoEstadoExtracto(x.COD_ESTADO) },
+    };
+
+    private IReadOnlyList<GridColumna<ConciliacionLista>>? _colConciliacionesCache;
+    private IReadOnlyList<GridColumna<ConciliacionLista>> _colConciliaciones => _colConciliacionesCache ??= new List<GridColumna<ConciliacionLista>>
+    {
+        new() { Titulo = "N°", Texto = x => x.NUM_CONCILIACION.ToString("0"), Orden = x => x.NUM_CONCILIACION, Alineacion = GridAlineacion.Centro, Ancho = "80px" },
+        new() { Titulo = "Cuenta bancaria", Texto = x => $"{x.DES_BANCO ?? x.COD_BANCO} · {x.NUM_CUENTA_BANCARIA}" },
+        new() { Titulo = "Fecha de corte", Texto = x => x.FEC_CORTE?.ToString("dd/MM/yyyy"), Orden = x => x.FEC_CORTE },
+        new() { Titulo = "Saldo del extracto", Texto = x => x.VAL_SALDO_EXTRACTO?.ToString("N2", CultureInfo.InvariantCulture), Orden = x => x.VAL_SALDO_EXTRACTO, Alineacion = GridAlineacion.Derecha },
+        new() { Titulo = "Saldo de libros", Texto = x => x.VAL_SALDO_LIBROS?.ToString("N2", CultureInfo.InvariantCulture), Orden = x => x.VAL_SALDO_LIBROS, Alineacion = GridAlineacion.Derecha },
+        new() { Titulo = "Diferencia", Texto = x => x.VAL_DIFERENCIA?.ToString("N2", CultureInfo.InvariantCulture), Orden = x => x.VAL_DIFERENCIA, Alineacion = GridAlineacion.Derecha },
+        new() { Alineacion = GridAlineacion.Derecha, Titulo = "Cruces", Texto = x => x.CAN_GRUPOS.ToString(), Orden = x => x.CAN_GRUPOS },
+        new() { Titulo = "Estado", Texto = x => ConciliacionBancariaReglas.TextoEstadoConciliacion(x.COD_ESTADO) },
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        await AccessLog.LogNavegacionAsync("FINANZAS", "ConciliacionBancaria");
+        await CargarCombos();
+        await Load();
+        _onCambio = async () => await InvokeAsync(async () => { await Load(); StateHasChanged(); });
+        Cambios.Suscribir(ConciliacionBancariaReglas.Tabla, _onCambio);
+        ShortcutSvc.NuevoRequested += OnAtajoNuevo;
+    }
+
+    private async Task CargarCombos()
+    {
+        try { _combos = (await Http.GetFromJsonAsync<ApiResponse<ConciliacionCombos>>($"{ApiRoutes.Finanzas.ConciliacionBancaria}/loadcombos"))?.Data ?? new(); }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(FinanzasConciliacionBancaria), nameof(CargarCombos)); }
+        _combosCargados = true;
+    }
+
+    private string Filtro()
+    {
+        var p = (_cuenta ?? "").Split('|');
+        return string.IsNullOrEmpty(_cuenta) || p.Length < 2 ? "" : $"COD_BANCO={Uri.EscapeDataString(p[0])}&NUM_CUENTA_BANCARIA={Uri.EscapeDataString(p[1])}";
+    }
+
+    private async Task Load()
+    {
+        try
+        {
+            var f = Filtro();
+            _extractos = (await Http.GetFromJsonAsync<ApiResponse<List<ExtractoLista>>>($"{ApiRoutes.Finanzas.ConciliacionBancaria}/extractos?{f}"))?.Data ?? new();
+            _conciliaciones = (await Http.GetFromJsonAsync<ApiResponse<List<ConciliacionLista>>>($"{ApiRoutes.Finanzas.ConciliacionBancaria}/conciliaciones?{f}"))?.Data ?? new();
+        }
+        catch (Exception ex)
+        {
+            await ErrorLog.LogAsync(ex, nameof(FinanzasConciliacionBancaria), nameof(Load));
+            await ErrorDialogHelper.MostrarAvisoAsync("No se pudo cargar la información. Ver detalle en el log de errores.", DialogService, nameof(FinanzasConciliacionBancaria));
+        }
+    }
+
+    private async Task CambiarCuenta(string? v) { _cuenta = v ?? ""; await Load(); }
+
+    private async void OnAtajoNuevo() => await InvokeAsync(CargarExtracto);
+
+    private async Task OnAccionHeader(BotonTreeviewItem b) { if (b.FLG_ACCION_POST == true) await CargarExtracto(); }
+
+    private async Task CargarExtracto()
+    {
+        var dlg = await DialogService.ShowAsync<ExtractoCargarDialog>("Cargar extracto bancario", new DialogParameters { ["Combos"] = _combos }, new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        var r = await dlg.Result;
+        if (r is { Canceled: false }) { await Load(); if (r.Data is decimal n && n > 0) await Mesa(n, false); }
+    }
+
+    private async Task OnAccionExtracto(ExtractoLista item, BotonTreeviewItem b)
+    {
+        // los de flujo antes que los CRUD: un boton de accion puede traer tambien GET marcado y caeria en la rama de consulta
+        var metodo = (b.DES_METODO ?? "").Trim();
+        if (metodo == ConciliacionBancariaReglas.Anular) { await AnularExtracto(item); return; }
+        if (metodo == ConciliacionBancariaReglas.Conciliar) { await Mesa(item.NUM_EXTRACTO, false); return; }
+        if (b.FLG_ACCION_PUT == true) { await Mesa(item.NUM_EXTRACTO, item.COD_ESTADO != "REG"); return; }
+        if (b.FLG_ACCION_GET == true) { await Mesa(item.NUM_EXTRACTO, true); return; }
+        await ErrorDialogHelper.MostrarAvisoAsync($"El botón \"{b.DES_BOTON_OPCION ?? b.COD_BOTON_OPCION}\" (opción {b.COD_OPCION_APLICACION}, código {b.COD_BOTON_OPCION}) todavía no tiene una acción conectada en esta pantalla.", DialogService, nameof(FinanzasConciliacionBancaria), "Acción pendiente");
+    }
+
+    private async Task Mesa(decimal numExtracto, bool soloLectura)
+    {
+        var dlg = await DialogService.ShowAsync<ConciliacionExtractoDialog>($"Extracto {numExtracto:0}", new DialogParameters { ["NumExtracto"] = numExtracto, ["SoloLectura"] = soloLectura, ["TiposAjuste"] = _combos.TIPOS_AJUSTE },
+            new DialogOptions { MaxWidth = MaxWidth.ExtraExtraLarge, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        await dlg.Result;
+        await Load();
+    }
+
+    private async Task AnularExtracto(ExtractoLista item)
+    {
+        var dlg = await DialogService.ShowAsync<ConciliacionMotivoDialog>($"Anular extracto {item.NUM_EXTRACTO:0}", new DialogParameters
+            { ["Mensaje"] = "Un extracto anulado deja de cruzarse y su archivo se puede volver a cargar. Si tiene líneas conciliadas, desconcílialas antes. Escribe el motivo.", ["Etiqueta"] = "Justificación", ["Boton"] = "Anular", ["MaxLongitud"] = 500 },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false });
+        var r = await dlg.Result;
+        if (r is null || r.Canceled || r.Data is not string motivo) return;
+        var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Finanzas.ConciliacionBancaria}/extractos/{item.NUM_EXTRACTO:0}/anular", new ExtractoAnularDto { DES_JUSTIFICACION = motivo });
+        if (resp.IsSuccessStatusCode) { Snackbar.Add("Extracto anulado.", Severity.Success); await Load(); }
+        else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(FinanzasConciliacionBancaria), nameof(AnularExtracto));
+    }
+
+    private async Task OnAccionConciliacion(ConciliacionLista item, BotonTreeviewItem b)
+    {
+        var metodo = (b.DES_METODO ?? "").Trim();
+        if (metodo == ConciliacionBancariaReglas.Reabrir) { await Reabrir(item); return; }
+        if (metodo == ConciliacionBancariaReglas.Cerrar) { await AbrirConciliacion(item, true); return; }
+        if (b.FLG_ACCION_PUT == true || b.FLG_ACCION_GET == true) { await AbrirConciliacion(item, false); return; }
+        await ErrorDialogHelper.MostrarAvisoAsync($"El botón \"{b.DES_BOTON_OPCION ?? b.COD_BOTON_OPCION}\" (opción {b.COD_OPCION_APLICACION}, código {b.COD_BOTON_OPCION}) todavía no tiene una acción conectada en esta pantalla.", DialogService, nameof(FinanzasConciliacionBancaria), "Acción pendiente");
+    }
+
+    private async Task AbrirConciliacion(ConciliacionLista item, bool paraCerrar)
+    {
+        var dlg = await DialogService.ShowAsync<ConciliacionDialog>($"Conciliación {item.NUM_CONCILIACION:0}", new DialogParameters { ["NumConciliacion"] = item.NUM_CONCILIACION, ["ParaCerrar"] = paraCerrar },
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, BackdropClick = false });
+        if ((await dlg.Result) is { Canceled: false }) await Load();
+    }
+
+    private async Task Reabrir(ConciliacionLista item)
+    {
+        var ok = await DialogService.ShowMessageBox("Reabrir conciliación", $"Se reabre la conciliación {item.NUM_CONCILIACION:0}: vuelve a admitir cruces y su saldo de cierre se borra hasta cerrarla otra vez.", yesText: "Reabrir", cancelText: "Cancelar");
+        if (ok != true) return;
+        var resp = await Http.PutAsync($"{ApiRoutes.Finanzas.ConciliacionBancaria}/conciliaciones/{item.NUM_CONCILIACION:0}/reabrir", null);
+        if (resp.IsSuccessStatusCode) { Snackbar.Add("Conciliación reabierta.", Severity.Success); await Load(); }
+        else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(FinanzasConciliacionBancaria), nameof(Reabrir));
+    }
+
+    public void Dispose()
+    {
+        Cambios.Desuscribir(ConciliacionBancariaReglas.Tabla, _onCambio ?? (() => Task.CompletedTask));
+        ShortcutSvc.NuevoRequested -= OnAtajoNuevo;
+    }
+}

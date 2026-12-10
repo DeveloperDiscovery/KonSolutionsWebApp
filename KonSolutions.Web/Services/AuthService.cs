@@ -141,7 +141,7 @@ public class AuthService : IAuthService
                 foreach (var k in claves.Where(k => k.StartsWith("botonesTreeview_")).ToList())
                     await _localStorage.RemoveItemAsync(k);
             }
-            catch { }
+            catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
         }
 
         // Con notificar=false (cuando enseguida se recarga la pagina completa) no se avisa del cambio de sesion: avisarlo hace que la

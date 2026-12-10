@@ -1,0 +1,189 @@
+@page "/comercial/unidades-comerciales"
+@attribute [Authorize]
+@using UnidadModel = KONSolutions.Shared.Models.Comercial.ComercialUnidadesComerciales
+@inject HttpClient Http
+@inject ConfigService ConfigSvc
+@inject IDialogService DialogService
+@inject AccessLogService AccessLog
+@inject ISnackbar Snackbar
+@inject ControlCambiosClientService Cambios
+@inject LimitesService Limites
+@inject ShortcutService ShortcutSvc
+@implements IDisposable
+@inject ErrorLogService ErrorLog
+
+<PageTitle>Unidades Comerciales · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<div class="d-flex align-center gap-3 mb-4 grid-header-compacto">
+    <div class="grid-header-titulo">
+        <TituloPagina Fallback="Unidades Comerciales" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        <MudText Class="mono" Style="opacity:.5;font-size:.82rem;color:var(--subtitulo-color,#6b6358);">Schema COMERCIAL · @_visibles.Count de @_items.Count registros · @_items.Count(x => x.EstaUbicada) ubicadas en un plano</MudText>
+    </div>
+    <BarraBusqueda @bind-Value="_search" OnSearch="Buscar" Placeholder="Buscar unidad comercial..." DebounceInterval="400" MaxWidth="719px" Class="grid-header-search" />
+    <GridClearFiltersButton OnClear="LimpiarFiltrosGrilla" HasFilters="_hayFiltros" />
+    <div class="grid-header-divider"></div>
+    <div class="d-flex gap-2">
+        <GridRefreshButton OnRefresh="Load" />
+        <MudTooltip Text="Ubicar las unidades sobre el plano de su zonificación">
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.PinDrop"
+                       OnClick="@(() => AbrirPlano(null))">Plano</MudButton>
+        </MudTooltip>
+        <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion"
+                         Zona="@AccionesBotones.ZonaBotones.Header" OnAccion="OnAccionHeader" />
+    </div>
+</div>
+
+<MudPaper Elevation="0" Style="border:1px solid var(--line);">
+    <GridTabla @ref="_grid" T="UnidadModel" Items="_items" Columnas="_columnas" Clave="unidades-comerciales" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica" TextoVacio="Sin registros."
+               OnCambioFiltros="@(h => { _hayFiltros = h; StateHasChanged(); })">
+        <Acciones Context="item">
+                    
+                    <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion"
+                                     Zona="@AccionesBotones.ZonaBotones.Grilla" OnAccion="@(b=>OnAccionGrilla(item,b))" />
+                
+        </Acciones>
+    </GridTabla>
+</MudPaper>
+
+@code {
+    private Func<Task>? _onCambio;
+    [Parameter] public string CodAplicacion       { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+
+    private List<UnidadModel> _items = new();
+    private GridTabla<UnidadModel>? _grid;
+    private bool _hayFiltros;
+    private async Task LimpiarFiltrosGrilla() { if (_grid is not null) await _grid.LimpiarFiltros(); }
+    private List<UnidadModel> _visibles => _grid?.Visibles.ToList() ?? _items;
+    private IReadOnlyList<GridColumna<UnidadModel>>? _columnasCache;
+    private IReadOnlyList<GridColumna<UnidadModel>> _columnas => _columnasCache ??= new List<GridColumna<UnidadModel>>
+    {
+            new() { Campo = "NUM_UNIDAD_COMERCIAL", Texto = x => Texto(x,0), Alineacion = GridAlineacion.Centro },
+            new() { Campo = "DES_UNIDAD_COMERCIAL", Texto = x => Texto(x,1) },
+            new() { Campo = "Tipo", Texto = x => Texto(x,2) },
+            new() { Campo = "Sucursal", Texto = x => Texto(x,3) },
+            new() { Campo = "Zonificación", Texto = x => Texto(x,4) },
+            new() { Titulo = "En plano", Ordenable = false, Filtrable = false, Alineacion = GridAlineacion.Centro, Celda = c => @<text>@{ var u = c; }
+                    @if (u.EstaUbicada)
+                    {
+                        <MudTooltip Text="@($"Superior {u.NUM_POSICION_SUPERIOR} · Izquierda {u.NUM_POSICION_IZQUIERDA} · {u.NUM_LONGITUD_ANCHO}×{u.NUM_LONGITUD_LARGO} cm. Clic para verla en el plano")">
+                            <MudIconButton Icon="@Icons.Material.Filled.PinDrop" Size="Size.Small" Color="Color.Success" OnClick="@(() => AbrirPlano(u))" />
+                        </MudTooltip>
+                    }
+                    else if (!string.IsNullOrWhiteSpace(u.COD_ZONIFICACION))
+                    {
+                        <MudTooltip Text="Sin ubicar. Clic para colocarla en el plano">
+                            <MudIconButton Icon="@Icons.Material.Filled.AddLocationAlt" Size="Size.Small" Color="Color.Warning" OnClick="@(() => AbrirPlano(u))" />
+                        </MudTooltip>
+                    }
+                    else { <MudText Typo="Typo.caption" Style="opacity:.3;">—</MudText> }</text> },
+            new() { Titulo = "Casilleros", Ordenable = false, Filtrable = false, Alineacion = GridAlineacion.Centro, Celda = c => @<text>@if (c.FLG_LOCKER && c.NUM_UNIDAD_COMERCIAL is short num)
+                    {
+                        <MudTooltip Text="Casilleros (filas y columnas) y vista 3D del locker">
+                            <MudIconButton Icon="@Icons.Material.Filled.ViewInAr" Size="Size.Small" Color="Color.Primary" OnClick="@(() => AbrirLocker(c))" />
+                        </MudTooltip>
+                    }</text> },
+            new() { Titulo = "Estado", Ordenable = false, Filtrable = false, Celda = c => @<text>@c.DES_ESTADO</text> },
+    };
+    private string _search = "";
+
+    /// <summary>Texto de cada columna filtrable/ordenable (0 N°, 1 descripción, 2 tipo, 3 sucursal, 4 zonificación).</summary>
+    private static string Texto(UnidadModel x, int col) => col switch
+    {
+        0 => x.NUM_UNIDAD_COMERCIAL?.ToString() ?? "",
+        1 => x.DES_UNIDAD_COMERCIAL ?? "",
+        2 => x.DES_TIPO_UNIDAD_COMERCIAL ?? "",
+        3 => x.DES_SUCURSAL ?? "",
+        4 => x.DES_ZONIFICACION ?? "",
+        _ => ""
+    };
+
+    private async Task Buscar() => _items = await Fetch(_search);
+
+    protected override async Task OnInitializedAsync()
+    {
+        await AccessLog.LogNavegacionAsync("COMERCIAL", "UnidadesComerciales");
+        await Load();
+        _onCambio = async () => await InvokeAsync(async () => { await Load(); StateHasChanged(); });
+        Cambios.Suscribir("COMERCIAL.UNIDADES_COMERCIALES", _onCambio);
+        ShortcutSvc.NuevoRequested += OnAtajoNuevo;
+    }
+
+    private async void OnAtajoNuevo() => await InvokeAsync(() => Abrir(null, CrudModo.Create));
+
+    private async Task Load() => _items = await Fetch(_search);
+
+    private async Task<List<UnidadModel>> Fetch(string? s)
+    {
+        try
+        {
+            var url = string.IsNullOrWhiteSpace(s) ? ApiRoutes.Comercial.UnidadesComerciales
+                    : $"{ApiRoutes.Comercial.UnidadesComerciales}/search?search={Uri.EscapeDataString(s)}";
+            var r = await Http.GetFromJsonAsync<KONSolutions.Shared.Common.ApiResponse<List<UnidadModel>>>(url);
+            return r?.Data ?? new();
+        }
+        catch (Exception ex)
+        {
+            await ErrorLog.LogAsync(ex, nameof(ComercialUnidadesComerciales), nameof(Fetch));
+            await ErrorDialogHelper.MostrarAvisoAsync("No se pudo cargar la información. Ver detalle en el log de errores.", DialogService, nameof(ComercialUnidadesComerciales));
+            return new();
+        }
+    }
+
+    private Task OnAccionHeader(BotonTreeviewItem b)
+    {
+        if (b.FLG_ACCION_POST == true) return Abrir(null, CrudModo.Create);
+        return Task.CompletedTask;
+    }
+
+    private Task OnAccionGrilla(UnidadModel item, BotonTreeviewItem b)
+    {
+        // Del más específico al más genérico (ver ComercialTiposTransporte): DELETE y PUT antes que GET.
+        if (b.FLG_ACCION_DELETE == true) return Abrir(item, CrudModo.Delete);
+        if (b.FLG_ACCION_PUT    == true) return Abrir(item, CrudModo.Update);
+        if (b.FLG_ACCION_GET    == true) return Abrir(item, CrudModo.Read);
+        return Task.CompletedTask;
+    }
+
+    private async Task Abrir(UnidadModel? item, CrudModo modo)
+    {
+        var titulo = modo switch
+        {
+            CrudModo.Create => "Nueva unidad comercial",
+            CrudModo.Delete => $"Eliminar · {item?.DES_UNIDAD_COMERCIAL}",
+            _               => $"Editar · {item?.DES_UNIDAD_COMERCIAL}"
+        };
+        var dlg = await DialogService.ShowAsync<ComercialUnidadesComercialesDialog>(titulo,
+            new DialogParameters { ["Item"] = item, ["Modo"] = modo, ["CodAplicacion"] = CodAplicacion, ["CodOpcionAplicacion"] = CodOpcionAplicacion },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        if ((await dlg.Result) is { Canceled: false }) await Load();
+    }
+
+    private async Task AbrirLocker(UnidadModel u)
+    {
+        if (u.NUM_UNIDAD_COMERCIAL is not short n) return;
+        var dlg = await DialogService.ShowAsync<ComercialUnidadesComercialesLockerDialog>($"Casilleros · {u.DES_UNIDAD_COMERCIAL}",
+            new DialogParameters { ["NumUnidad"] = n, ["DesUnidad"] = u.DES_UNIDAD_COMERCIAL },
+            new DialogOptions { MaxWidth = MaxWidth.ExtraLarge, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        await dlg.Result;
+    }
+
+    /// <summary>Abre el plano de ubicación: con una unidad, en su sucursal/zonificación y con ella seleccionada; sin ella, para elegir.</summary>
+    private async Task AbrirPlano(UnidadModel? u)
+    {
+        var dlg = await DialogService.ShowAsync<ComercialUnidadesComercialesPlanoDialog>("Plano de unidades comerciales",
+            new DialogParameters
+            {
+                ["SucursalInicial"] = u?.COD_SUCURSAL, ["ZonificacionInicial"] = u?.COD_ZONIFICACION, ["UnidadInicial"] = u?.NUM_UNIDAD_COMERCIAL
+            },
+            new DialogOptions { MaxWidth = MaxWidth.ExtraLarge, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        await dlg.Result;
+        await Load();
+    }
+
+    public void Dispose()
+    {
+        Cambios.Desuscribir("COMERCIAL.UNIDADES_COMERCIALES", _onCambio ?? (() => Task.CompletedTask));
+        ShortcutSvc.NuevoRequested -= OnAtajoNuevo;
+    }
+}

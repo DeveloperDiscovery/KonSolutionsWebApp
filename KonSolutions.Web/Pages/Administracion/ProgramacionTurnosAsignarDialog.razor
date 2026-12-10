@@ -1,0 +1,224 @@
+@using KONSolutions.Shared.Models.Administracion
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+@* ASIGNAR: sucursal, zona, turno, fecha (o rango de fechas) y uno o varios trabajadores (con sus cargos y áreas; filtro por rol y por texto). *@
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2"><MudIcon Icon="@Icons.Material.Filled.PersonAdd" Color="Color.Primary" /><span>@(Editando ? "Modificar turno" : "Asignar turno")</span></div>
+    </TitleContent>
+    <DialogContent>
+        @if (!string.IsNullOrEmpty(_aviso)) { <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@((MarkupString)_aviso)</MudAlert> }
+        <MudGrid Spacing="2">
+            <MudItem xs="12" sm="4"><AriaCombo TItem="ComboboxItem" Items="_sucursales" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_sucursal" ValueChanged="OnSucursal" Label="Sucursal" Class="mb-0" /></MudItem>
+            <MudItem xs="12" sm="4"><AriaCombo TItem="ComboboxItem" Items="_zonas" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_zona" ValueChanged="OnZona" Label="Zona" Disabled="@string.IsNullOrEmpty(_sucursal)" Class="mb-0" /></MudItem>
+            <MudItem xs="12" sm="4"><AriaCombo TItem="ComboboxItem" Items="_turnos" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" @bind-Value="_turno" Label="Turno" Class="mb-0" /></MudItem>
+            <MudItem xs="6" sm="3"><MudDatePicker Label="Fecha (desde)" Date="_desde" DateChanged="OnDesde" Variant="Variant.Outlined" Class="mb-0" /></MudItem>
+            <MudItem xs="6" sm="3"><MudDatePicker Label="Hasta (opcional)" Date="_hasta" DateChanged="OnHasta" Variant="Variant.Outlined" Clearable="true" Class="mb-0" /></MudItem>
+            <MudItem xs="12" sm="2"><AriaCombo TItem="ComboboxItem" Items="_almacenes" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" @bind-Value="_almacen" Label="Almacén (opcional)" Class="mb-0" /></MudItem>
+            <MudItem xs="12" sm="2"><AriaCombo TItem="ComboboxItem" Items="_procesos" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_proceso" ValueChanged="OnProceso" Label="Proceso (opcional)" Class="mb-0" /></MudItem>
+            <MudItem xs="12" sm="2"><AriaCombo TItem="ComboboxItem" Items="LineasDelProceso" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" @bind-Value="_linea" Label="Línea de producción (opcional)" Disabled="@string.IsNullOrEmpty(_proceso)" Class="mb-0" /></MudItem>
+        </MudGrid>
+        @if (AvisoCaja is { } ac) { <MudText Class="mt-1" Style="color:var(--mud-palette-warning);font-size:.82rem;" data-aviso="caja">@ac</MudText> }
+        <div class="d-flex align-center gap-2 mt-3 mb-1">
+            <div style="flex:1;"><BarraBusqueda @bind-Value="_busca" OnSearch="CargarTrabajadores" Placeholder="Buscar trabajador..." DebounceInterval="350" MaxWidth="100%" Class="mb-0" /></div>
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="MarcarTodos">@(_trabajadores.Count > 0 && _trabajadores.All(t => _sel.Contains(t.COD_ENTIDAD)) ? "Desmarcar todos" : "Marcar todos")</MudButton>
+            <MudText Class="mono" Style="opacity:.7;font-size:.78rem;">@_sel.Count seleccionado(s)</MudText>
+        </div>
+        <div style="max-height:42vh;overflow:auto;border:1px solid var(--line);border-radius:6px;">
+            <MudSimpleTable Dense="true" Hover="true" Elevation="0" FixedHeader="true">
+                <thead><tr><th style="width:48px;"></th><th>Trabajador</th><th>Cargos</th><th>Áreas</th><th style="min-width:230px;">Caja (cajero)</th></tr></thead>
+                <tbody>
+                    @foreach (var t in _trabajadores)
+                    {
+                        var tt = t;
+                        <tr style="cursor:pointer;" @onclick="@(() => Alternar(tt.COD_ENTIDAD))">
+                            <td><MudCheckBox T="bool" Value="@_sel.Contains(tt.COD_ENTIDAD)" ValueChanged="@(v => Alternar(tt.COD_ENTIDAD))" Dense="true" /></td>
+                            <td>@tt.DES_NOMBRE_COMPLETO</td><td>@tt.DES_CARGOS</td><td>@tt.DES_AREAS</td>
+                            <td @onclick:stopPropagation="true">
+                                @if (_sel.Contains(tt.COD_ENTIDAD) && EsCajero(tt.COD_ENTIDAD))
+                                {
+                                    <AriaCombo TItem="ComboboxItem" Items="_cajas" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_cajaDe.GetValueOrDefault(tt.COD_ENTIDAD)" ValueChanged="@(v => _cajaDe[tt.COD_ENTIDAD] = N(v))" Label="Caja" Class="mb-0" />
+                                }
+                            </td>
+                        </tr>
+                    }
+                    @if (_trabajadores.Count == 0) { <tr><td colspan="5"><MudText Class="pa-3 mono" Style="opacity:.55;">Sin trabajadores disponibles (los ya programados en esas fechas no aparecen; deben ser entidades con cargo en Administración &gt; Áreas, Cargos y Entidades).</MudText></td></tr> }
+                </tbody>
+            </MudSimpleTable>
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Cancel())" Variant="Variant.Filled" Style="@EstilosBoton.Cancelar" Disabled="_guardando">Cancelar</MudButton>
+        <MudButton OnClick="Guardar" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Save" Disabled="@(_guardando || !Listo)">@(Editando ? "Guardar cambios" : "Asignar") @(CantidadAsignaciones > 0 ? $"({CantidadAsignaciones})" : "")</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public DateTime Fecha { get; set; } = DateTime.Today;
+    [Parameter] public string? SucursalInicial { get; set; }
+    [Parameter] public string? ZonaInicial { get; set; }
+    [Parameter] public string? TurnoInicial { get; set; }
+    [Parameter] public DateTime? HastaInicial { get; set; }
+    /// <summary>MODIFICAR: lo ya programado de ese turno (todas las fechas y trabajadores); null = asignar nuevo.</summary>
+    [Parameter] public List<ProgramacionTurno>? Existentes { get; set; }
+    private bool Editando => Existentes is { Count: > 0 };
+
+    private string? _sucursal, _zona, _turno, _busca, _aviso, _almacen, _proceso, _linea;
+    private List<ComboboxItem> _cajas = new();
+    /// <summary>Caja de cada cajero programado (un cajero lleva una caja; en un turno cada caja tiene un solo cajero).</summary>
+    private readonly Dictionary<decimal, string?> _cajaDe = new();
+    private List<ComboboxItem> _almacenes = new(), _procesos = new();
+    private List<LineaProceso> _lineasTodas = new();
+    private class LineaProceso { public string COD_PROCESO { get; set; } = ""; public string COD_LINEA_PRODUCCION { get; set; } = ""; public string? DES_LINEA_PRODUCCION { get; set; } }
+    /// <summary>Las líneas de producción del proceso elegido (una línea pertenece a un proceso).</summary>
+    private List<ComboboxItem> LineasDelProceso => _lineasTodas.Where(l => l.COD_PROCESO == _proceso).Select(l => new ComboboxItem { Id = l.COD_LINEA_PRODUCCION, Texto = l.DES_LINEA_PRODUCCION ?? "" }).ToList();
+    private async Task OnProceso(string? v) { _proceso = string.IsNullOrWhiteSpace(v) ? null : v; if (_linea is not null && !_lineasTodas.Any(l => l.COD_PROCESO == _proceso && l.COD_LINEA_PRODUCCION == _linea)) _linea = null; await Task.CompletedTask; }
+    private static string? N(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+    private DateTime? _desde, _hasta;
+    private int? _cargo;
+    private List<ComboboxItem> _sucursales = new(), _zonas = new(), _turnos = new();
+    private List<ProgramacionRol> _roles = new();
+    private List<ProgramacionTrabajador> _trabajadores = new();
+    private readonly HashSet<decimal> _sel = new();
+    private bool _guardando;
+
+    /// <summary>El cajero (cargo de cajero de la configuracion) se programa con su caja; los demas no llevan caja.</summary>
+    private bool EsCajero(decimal e) => _trabajadores.FirstOrDefault(t => t.COD_ENTIDAD == e)?.FLG_CAJERO == true || (Editando && Existentes!.Any(x => x.COD_ENTIDAD_TRABAJADOR == e && !string.IsNullOrEmpty(x.COD_CAJA)));
+    private string? CajaPara(decimal e) => EsCajero(e) ? N(_cajaDe.GetValueOrDefault(e)) : null;
+    private string? AvisoCaja
+    {
+        get
+        {
+            var cajeros = _sel.Where(EsCajero).ToList();
+            var sinCaja = cajeros.Where(e => CajaPara(e) is null).Select(e => (decimal?)e).FirstOrDefault();
+            if (sinCaja is { } id) return $"El cajero se programa con su caja: elige la caja de {_trabajadores.FirstOrDefault(t => t.COD_ENTIDAD == id)?.DES_NOMBRE_COMPLETO ?? "cada cajero"}.";
+            var repetida = cajeros.GroupBy(CajaPara).FirstOrDefault(g => g.Count() > 1);
+            return repetida is null ? null : $"La caja {repetida.Key} la tendrían {repetida.Count()} cajeros en este turno: una caja tiene un solo cajero por turno.";
+        }
+    }
+    private bool Listo => !string.IsNullOrEmpty(_sucursal) && !string.IsNullOrEmpty(_zona) && !string.IsNullOrEmpty(_turno) && _desde is not null && _sel.Count > 0 && AvisoCaja is null;
+    private int Dias => _desde is null ? 0 : _hasta is null ? 1 : Math.Max(1, (_hasta.Value.Date - _desde.Value.Date).Days + 1);
+    private int CantidadAsignaciones => Dias * _sel.Count;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _desde = Fecha.Date; _hasta = HastaInicial; _turno = TurnoInicial;
+        if (Editando) foreach (var e in Existentes!) _sel.Add(e.COD_ENTIDAD_TRABAJADOR);
+        _sucursales = await Combo(ApiRoutes.Estandar.SucursalesCombobox);
+        _turnos = await Combo(ApiRoutes.Estandar.TurnosTrabajoCombobox);
+        _almacenes = await Combo(ApiRoutes.Logistica.AlmacenesCombobox);
+        _procesos = await Combo(ApiRoutes.Produccion.ProcesosCombobox);
+        try { _lineasTodas = (await Http.GetFromJsonAsync<ApiResponse<List<LineaProceso>>>($"{ApiRoutes.Administracion.ProgramacionTurnos}/lineas"))?.Data ?? new(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+        if (Editando) { var p0 = Existentes![0]; _almacen = N(p0.COD_ALMACEN); _proceso = N(p0.COD_PROCESO); _linea = N(p0.COD_LINEA_PRODUCCION); foreach (var x in Existentes.Where(x => !string.IsNullOrEmpty(x.COD_CAJA))) _cajaDe[x.COD_ENTIDAD_TRABAJADOR] = N(x.COD_CAJA); }
+        try { _roles = (await Http.GetFromJsonAsync<ApiResponse<List<ProgramacionRol>>>($"{ApiRoutes.Administracion.ProgramacionTurnos}/roles"))?.Data ?? new(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+        if (!string.IsNullOrEmpty(SucursalInicial))
+        {
+            _sucursal = SucursalInicial;
+            _zonas = await Combo($"{ApiRoutes.Zonificacion.Zonificaciones}/combobox/{Uri.EscapeDataString(SucursalInicial)}");
+            _zona = ZonaInicial; _cajas = await CargarCajas(SucursalInicial, ZonaInicial);
+        }
+        await CargarTrabajadores();
+    }
+
+    private async Task<List<ComboboxItem>> Combo(string ruta)
+    {
+        try { return (await Http.GetFromJsonAsync<ApiResponse<List<ComboboxItem>>>(ruta))?.Data ?? new(); }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ProgramacionTurnosAsignarDialog), nameof(Combo)); return new(); }
+    }
+
+    /// <summary>Cajas de la sucursal y de la zona elegidas (una caja sin zona sirve en cualquier zona de su sucursal).</summary>
+    private async Task<List<ComboboxItem>> CargarCajas(string? sucursal, string? zona = null)
+    {
+        var q = new List<string>();
+        if (!string.IsNullOrEmpty(sucursal)) q.Add("sucursal=" + Uri.EscapeDataString(sucursal));
+        if (!string.IsNullOrEmpty(zona)) q.Add("zona=" + Uri.EscapeDataString(zona));
+        var lista = await Combo($"{ApiRoutes.Administracion.ProgramacionTurnos}/cajas{(q.Count == 0 ? "" : "?" + string.Join("&", q))}");
+        foreach (var k in _cajaDe.Keys.ToList()) if (_cajaDe[k] is { } c && lista.All(x => x.Id != c)) _cajaDe[k] = null;
+        return lista;
+    }
+
+    private async Task OnZona(string? v) { _zona = string.IsNullOrWhiteSpace(v) ? null : v; _cajas = await CargarCajas(_sucursal, _zona); }
+
+    private async Task OnSucursal(string? v)
+    {
+        _sucursal = string.IsNullOrWhiteSpace(v) ? null : v; _zona = null;
+        _cajas = await CargarCajas(_sucursal);
+        _zonas = _sucursal is null ? new() : await Combo($"{ApiRoutes.Zonificacion.Zonificaciones}/combobox/{Uri.EscapeDataString(_sucursal)}");
+        await CargarTrabajadores();
+    }
+
+    private async Task OnDesde(DateTime? v) { _desde = v; await CargarTrabajadores(); }
+    private async Task OnHasta(DateTime? v) { _hasta = v; await CargarTrabajadores(); }
+    private async Task SetCargo(int? c) { _cargo = c; await CargarTrabajadores(); }
+
+    private async Task CargarTrabajadores()
+    {
+        var q = "?";
+        if (_cargo is int c) q += $"cargo={c}&";
+        if (!string.IsNullOrEmpty(_sucursal)) q += $"sucursal={Uri.EscapeDataString(_sucursal)}&";
+        if (_desde is DateTime fd) { q += $"desde={fd:yyyy-MM-dd}&"; q += $"hasta={(_hasta ?? fd):yyyy-MM-dd}&"; }
+        if (!string.IsNullOrWhiteSpace(_busca)) q += $"search={Uri.EscapeDataString(_busca.Trim())}&";
+        try { _trabajadores = (await Http.GetFromJsonAsync<ApiResponse<List<ProgramacionTrabajador>>>($"{ApiRoutes.Administracion.ProgramacionTurnos}/trabajadores{q.TrimEnd('&', '?')}".Replace("trabajadores&", "trabajadores?")))?.Data ?? new(); }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ProgramacionTurnosAsignarDialog), nameof(CargarTrabajadores)); _trabajadores = new(); }
+        if (Editando)
+        {   // los ya programados siempre se listan (marcados) junto a los que aun estan libres; su condicion de cajero se lee de la lista completa (sin filtrar por fechas)
+            var txt = (_busca ?? "").Trim();
+            List<ProgramacionTrabajador> todos = new();
+            try { todos = (await Http.GetFromJsonAsync<ApiResponse<List<ProgramacionTrabajador>>>($"{ApiRoutes.Administracion.ProgramacionTurnos}/trabajadores"))?.Data ?? new(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+            foreach (var e in Existentes!.GroupBy(x => x.COD_ENTIDAD_TRABAJADOR).Select(g => g.First()))
+                if (_trabajadores.All(w => w.COD_ENTIDAD != e.COD_ENTIDAD_TRABAJADOR) && (txt.Length == 0 || (e.DES_NOMBRE_COMPLETO ?? "").Contains(txt, StringComparison.OrdinalIgnoreCase)))
+                    _trabajadores.Add(new ProgramacionTrabajador { COD_ENTIDAD = e.COD_ENTIDAD_TRABAJADOR, DES_NOMBRE_COMPLETO = e.DES_NOMBRE_COMPLETO, DES_CARGOS = e.DES_CARGOS, DES_AREAS = e.DES_AREAS, FLG_CAJERO = todos.FirstOrDefault(w => w.COD_ENTIDAD == e.COD_ENTIDAD_TRABAJADOR)?.FLG_CAJERO == true });
+        }
+        _trabajadores = _trabajadores.OrderBy(w => w.DES_AREAS ?? "", StringComparer.OrdinalIgnoreCase).ThenBy(w => w.DES_CARGOS ?? "", StringComparer.OrdinalIgnoreCase).ThenBy(w => w.DES_NOMBRE_COMPLETO ?? "", StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private void Alternar(decimal id) { if (!_sel.Add(id)) _sel.Remove(id); }
+    private void MarcarTodos()
+    {
+        if (_trabajadores.Count > 0 && _trabajadores.All(t => _sel.Contains(t.COD_ENTIDAD))) foreach (var t in _trabajadores) _sel.Remove(t.COD_ENTIDAD);
+        else foreach (var t in _trabajadores) _sel.Add(t.COD_ENTIDAD);
+    }
+
+    private async Task Guardar()
+    {
+        if (_desde is null) return;
+        if (_hasta is not null && _hasta < _desde) { _aviso = "La fecha final no puede ser anterior a la inicial."; return; }
+        if (Dias > 62) { _aviso = "Puedes asignar hasta 62 días de una vez (para más, usa Copiar programación)."; return; }
+        _guardando = true; _aviso = null; int ok = 0; var errores = new List<string>();
+        try
+        {
+            var fechas = new List<DateTime>(); for (var f = _desde.Value.Date; f <= (_hasta ?? _desde).Value.Date; f = f.AddDays(1)) fechas.Add(f);
+            if (Editando)
+            {   // MODIFICAR: una sola transaccion en la API (PUT); si algo falla no se cambia nada
+                bool Mismo(ProgramacionTurno x, DateTime f, decimal e) => x.COD_SUCURSAL == _sucursal && x.COD_ZONIFICACION == _zona && x.COD_TURNO == _turno && x.FEC_TURNO.Date == f && x.COD_ENTIDAD_TRABAJADOR == e && N(x.COD_ALMACEN) == N(_almacen) && N(x.COD_PROCESO) == N(_proceso) && N(x.COD_LINEA_PRODUCCION) == N(_linea) && N(x.COD_CAJA) == CajaPara(e);
+                var quitar = Existentes!.Where(x => !fechas.Any(f => _sel.Any(e => Mismo(x, f, e)))).Select(x => new { x.COD_SUCURSAL, x.COD_ZONIFICACION, x.FEC_TURNO, x.COD_TURNO, x.COD_ENTIDAD_TRABAJADOR }).ToList();
+                var agregar = new List<object>();
+                foreach (var f in fechas) foreach (var e in _sel)
+                    if (!Existentes!.Any(x => Mismo(x, f, e))) agregar.Add(new { COD_SUCURSAL = _sucursal, COD_ZONIFICACION = _zona, FEC_TURNO = f, COD_TURNO = _turno, COD_ENTIDAD_TRABAJADOR = e, COD_ALMACEN = N(_almacen), COD_PROCESO = N(_proceso), COD_LINEA_PRODUCCION = N(_linea), COD_CAJA = CajaPara(e) });
+                var resp = await Http.PutAsJsonAsync($"{ApiRoutes.Administracion.ProgramacionTurnos}/modificar", new { QUITAR = quitar, AGREGAR = agregar });
+                if (resp.IsSuccessStatusCode) ok = quitar.Count + agregar.Count + 1;
+                else { string msg; try { msg = (await resp.Content.ReadFromJsonAsync<ApiResponse<bool>>())?.Message ?? ""; } catch { msg = ""; } errores.Add(string.IsNullOrWhiteSpace(msg) ? $"error {(int)resp.StatusCode}" : msg); }
+            }
+            else
+            {   // ASIGNAR: una sola llamada transaccional (POST lote): si una fila falla no se guarda ninguna
+                var items = new List<object>();
+                foreach (var d in fechas) foreach (var e in _sel)
+                    items.Add(new { COD_SUCURSAL = _sucursal, COD_ZONIFICACION = _zona, FEC_TURNO = d, COD_TURNO = _turno, COD_ENTIDAD_TRABAJADOR = e, COD_ALMACEN = N(_almacen), COD_PROCESO = N(_proceso), COD_LINEA_PRODUCCION = N(_linea), COD_CAJA = CajaPara(e) });
+                var resp = await Http.PostAsJsonAsync($"{ApiRoutes.Administracion.ProgramacionTurnos}/lote", new { ITEMS = items });
+                if (resp.IsSuccessStatusCode) ok = items.Count;
+                else { string msg; try { msg = (await resp.Content.ReadFromJsonAsync<ApiResponse<bool>>())?.Message ?? ""; } catch { msg = ""; } errores.Add(string.IsNullOrWhiteSpace(msg) ? $"error {(int)resp.StatusCode}" : msg); }
+            }
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ProgramacionTurnosAsignarDialog), nameof(Guardar)); errores.Add("Error de red."); }
+        finally { _guardando = false; }
+        if (errores.Count == 0) { Snackbar.Add(Editando ? "Programación modificada." : $"{ok} asignación(es) guardada(s).", Severity.Success); MudDialog.Close(DialogResult.Ok(ok)); return; }
+        _aviso = (ok == 0 ? "<b>No se guardó nada</b> (es todo o nada):<br/>" : $"<b>{ok}</b> guardada(s) y <b>{errores.Count}</b> no se pudieron guardar:<br/>") + string.Join("<br/>", errores.Take(8).Select(System.Net.WebUtility.HtmlEncode)) + (errores.Count > 8 ? "<br/>…" : "");
+        if (ok > 0) Snackbar.Add($"{ok} asignación(es) guardada(s).", Severity.Success);
+        // los que ya se guardaron salen de la seleccion para poder corregir el resto
+        StateHasChanged();
+    }
+}

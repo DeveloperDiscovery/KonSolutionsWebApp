@@ -1,0 +1,181 @@
+@using System.Globalization
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Comercial
+@using ItemsTreeModel = KONSolutions.Shared.Models.Comercial.EspecificacionesItemsTecnicosTreeList
+@using KONSolutions.Web.Services
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+
+@*
+    Registro por matriz de un pedido o cotización de venta (script 372): se elige el grupo, la familia y la sub familia; la estructura (filas, columnas y datos del Registro Comercial) se hereda
+    por grupo / familia / sub familia (00000 = todas las de abajo). Cada fila es una combinación de datos (marca, modelo, color...) y cada columna una talla; en la celda va la cantidad y el precio.
+    Al agregar se busca en el catálogo el producto de cada celda y, si la familia controla stock, se valida la cantidad contra el stock disponible. Cada celda con cantidad es una línea del pedido.
+*@
+@if (Inline)
+{
+    @Contenido
+}
+else
+{
+    <MudDialog Style="width:min(1280px,98vw);">
+        <DialogContent>@Contenido</DialogContent>
+        <DialogActions>@Botones</DialogActions>
+    </MudDialog>
+}
+
+@code {
+    private RenderFragment Contenido => __builder =>
+    {
+
+        <style>
+            .pm-gen { display:flex; align-items:center; gap:6px; font-size:13px; font-weight:600; margin-top:12px; white-space:nowrap; } .pm-fila { padding-top:14px; display:flex; gap:10px; flex-wrap:wrap; align-items:flex-start; margin-bottom:10px; }
+            .pm-note { border-radius:8px; padding:8px 12px; font-size:13px; background:color-mix(in srgb, var(--ink,#16212e) 10%, transparent); margin-bottom:8px; } .pm-note.warn { background:#fbe5e3; color:#a8322a; }
+            .pm table { border-collapse:collapse; width:auto; min-width:0; font-variant-numeric:tabular-nums; } .pm th { background:#16405f; color:#fff; font-size:11px; letter-spacing:.05em; text-transform:uppercase; padding:6px 8px; text-align:center; white-space:nowrap; }
+            .pm td { padding:4px 6px; border-bottom:1px solid var(--line,#dde3ea); white-space:nowrap; vertical-align:middle; } .pm td.n { text-align:left; } .pm td.tot, .pm td.totc { text-align:right; font-weight:700; } .pm tr.tot td { background:color-mix(in srgb, var(--ink,#16212e) 10%, transparent); font-weight:700; } .pm .tv { display:inline-block; width:72px; box-sizing:border-box; padding-right:7px; text-align:right; }
+            .pm td select { width:100%; min-width:130px; } .pm input.n, .pm select { font:inherit; font-size:var(--input-fore-size, var(--control-size, 14px)) !important; font-family:var(--control-font, inherit) !important; color:var(--control-color, inherit); border:1px solid var(--line,#dde3ea); border-radius:4px; padding:3px 6px; background:var(--paper,#fff); color:inherit; } .pm input.n { box-sizing:border-box; width:72px; text-align:right; } .pm select option { font-size:var(--input-fore-size, var(--control-size, 14px)) !important; font-family:var(--control-font, inherit) !important; } .pm input.n.p { width:76px; margin-left:4px; }
+            .pm tr.pre td { background:color-mix(in srgb, var(--ink,#16212e) 5%, transparent); font-size:12px; } .pm .ok { color:#1f7a4d; } .pm .mal { color:#a8322a; font-size:11px; }
+            .pm-btn { border:1px solid #16405f; background:#16405f; color:#fff; border-radius:6px; padding:6px 14px; font:inherit; font-size:13px; cursor:pointer; } .pm-btn.sec { background:var(--paper,#fff); color:#16405f; } .pm-btn[disabled] { opacity:.5; }
+            .pm-scroll { overflow-x:auto; } .pm tr.pm-guard td { background:color-mix(in srgb, var(--ink,#16212e) 4%, transparent); }
+        </style>
+        <div class="pm">
+            @if (!string.IsNullOrEmpty(_error)) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2" data-error="pm">@_error</MudAlert> }
+            @if (Num > 0)
+            {
+                <PedidoMatrizVista Clase="@Clase" Tipo="@Tipo" Num="@Num" Version="@Version" Editable="@Editable" OnCambio="OnCambio" Excluir="@GruposMostrados" />
+            }
+            <div class="pm-fila">
+                <AriaCombo TItem="ComboboxItem" Items="_grupos" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_grupo" ValueChanged="CambiarGrupoAsync" Label="Grupo de producto" Class="mb-0" Style="width:280px;margin-top:0;" Disabled="@(!string.IsNullOrEmpty(GrupoFijo))" />
+                <label class="pm-gen" title="Muestra las especificaciones genéricas del grupo y deja elegir la familia y sub familia reales en cada fila"><input type="checkbox" checked="@_generico" @onchange="@(e => CambiarGenericoAsync((bool)(e.Value ?? false)))" data-campo="generico" /> Especificaciones genéricas</label>
+                <AriaCombo TItem="ComboboxItem" Items="FamReales.ToList()" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@FamEnc" ValueChanged="CambiarFamEncAsync" Label="Familia de producto" Class="mb-0" Style="width:280px;margin-top:0;" Disabled="@(string.IsNullOrEmpty(_grupo) || !string.IsNullOrEmpty(FamiliaFijo))" />
+                <AriaCombo TItem="ComboboxItem" Items="SubsEnc.ToList()" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@SubEnc" ValueChanged="CambiarSubEncAsync" Label="Sub familia de producto" Class="mb-0" Style="width:280px;margin-top:0;" Disabled="@(string.IsNullOrEmpty(FamEnc) || !string.IsNullOrEmpty(SubFijo))" />
+            </div>
+
+            @if (_estructura is null) { <div class="pm-note" data-aviso="elige">Elige el grupo y, o marcas «Especificaciones genéricas», o eliges la familia y la sub familia, para armar la matriz.</div> }
+            else if (_estructura.NUM_NIVEL == 0) { <div class="pm-note warn" data-aviso="sin-matriz">Este grupo, familia y sub familia no tienen Registro Comercial configurado: los productos se registran normalmente con «Agregar línea».</div> }
+            else if (Modo == "INM") { <div class="pm-note warn" data-aviso="inmediato">La familia se produce a pedido inmediato: por ahora no entra en el registro por matriz.</div> }
+            else if (Modo == "PRG" && CodEntidad is null) { <div class="pm-note warn" data-aviso="sin-cliente">Elige primero el cliente del pedido: la familia se produce a pedido programado y toma las especificaciones del cliente.</div> }
+            else
+            {
+                @if (Modo == "PRG") { <div class="pm-note" data-aviso="programado">Producción a pedido programado: se ofrecen las especificaciones del cliente @(_sinEspecsCliente ? "(el cliente no tiene registradas: se muestran todas)" : "") y al aceptar se crea un producto en el catálogo por cada celda (si ya existe se reutiliza).</div> }
+                <div class="pm-note" data-aviso="estructura">@(Modo == "STK" ? "Familia con control de stock: cada celda se valida contra el catálogo y el stock disponible." : "Cada celda se busca en el catálogo (si la familia controla stock, también se valida el stock).") Estructura heredada del nivel @(_estructura.NUM_NIVEL == 1 ? "sub familia" : _estructura.NUM_NIVEL == 2 ? "familia" : "grupo").</div>
+                @if (Generico)
+                {
+                    <div class="pm-note warn" data-aviso="generico">Estructura genérica (@(GenFam ? "todas las familias" : "todas las sub familias")): elige la <b>@(GenFam ? "familia y sub familia reales" : "sub familia real")</b> de cada fila. De ahí salen el producto, el modo (stock / programado) y la validación de stock.
+                        <label style="display:block;margin-top:4px;"><input type="checkbox" checked="@_mismaFam" @onchange="@(e => CambiarMismaAsync((bool)(e.Value ?? false)))" data-campo="misma-familia" /> Misma @(GenFam ? "familia y sub familia" : "sub familia") en todas las filas</label></div>
+                }
+                <label class="pm-gen" style="margin:0 0 6px;" title="Al elegir el diseño y la versión en una fila se copian a todas las filas"><input type="checkbox" checked="@_mismoDiseno" @onchange="@(e => CambiarMismoDiseno((bool)(e.Value ?? false)))" data-campo="mismo-diseno" /> Repetir diseño y versión en todas las filas</label>
+                @foreach (var b in _bloques)
+                {
+                    var bb = b;
+                    <div style="margin-bottom:14px;" data-bloque="@bb.Grupo">
+                        <b>@bb.Titulo</b> <small style="opacity:.7;">Filas: @string.Join(", ", FilasConItems(bb).Select(f => f.DES_ESPECIFICACION_TECNICA)) · Columnas: @string.Join(" / ", bb.Cols.Select(c => c.DES_ESPECIFICACION_TECNICA))</small>
+                        @if (CodEntidad is not null)
+                        {
+                            <span data-nuevo-item="@bb.Grupo" style="margin-left:8px;">
+                                @foreach (var sp in bb.Filas.Concat(bb.Cols))
+                                {
+                                    var spec = sp;
+                                    <button type="button" class="pm-btn sec" style="padding:1px 8px;font-size:11px;margin-left:4px;" title="@($"Registrar un ítem de {spec.DES_ESPECIFICACION_TECNICA} para el cliente")" data-accion="nuevo-item-@spec.COD_ESPECIFICACION_TECNICA" @onclick="@(() => NuevoItemAsync(bb, spec))">+ @(spec.DES_ESPECIFICACION_TECNICA_SINGULAR ?? spec.DES_ESPECIFICACION_TECNICA)</button>
+                                }
+                            </span>
+                        }
+                        @if (bb.Columnas.Count == 0) { <div class="pm-note warn">Falta una especificación de tipo columna con ítems (por ejemplo las tallas) para armar la matriz.</div> }
+                        else
+                        {
+                            <div class="pm-scroll"><table data-tabla="@("matriz-" + bb.Grupo)">
+                                <thead><tr>@if (GenFam) { <th>Familia</th> }@if (GenSub) { <th>Sub familia</th> }@foreach (var f in FilasConItems(bb)) { <th>@f.DES_ESPECIFICACION_TECNICA</th> }<th>Diseño</th><th>Versión</th><th>Precio</th>@foreach (var c in bb.Columnas) { <th class="n">@c.Etiqueta</th> }<th>Total</th><th>Importe</th>@if (Generico) { <th>Modo</th> }<th></th></tr></thead>
+                                <tbody>
+                                @if (GuardadoDe(bb) is { } vb)
+                                {
+                                    @foreach (var gr in vb.Rows)
+                                    {
+                                        var g = gr; var precio1 = g.Celdas.Values.Select(c => c.Precio).FirstOrDefault(x => x.HasValue);
+                                        <tr data-fila-guardada class="pm-guard">
+                                            @if (GenFam) { <td>@g.Familia</td> }@if (GenSub) { <td>@g.SubFamilia</td> }
+                                            @foreach (var f in FilasConItems(bb)) { <td>@(g.Etiquetas.TryGetValue(f.COD_ESPECIFICACION_TECNICA, out var et) ? et : "")</td> }
+                                            <td></td><td></td>
+                                            <td data-celda-precio-guardada>@if (Editable && g.Celdas.Values.All(c => c.Secuencias.Count == 1)) { <input class="n p" type="number" min="0" step="0.01" value="@(precio1?.ToString("0.00", Inv))" @onchange="@(e => CambiarPrecioGuardadoAsync(g, e.Value))" data-campo="guardada-precio" title="Precio unitario de toda la fila" /> } else { <span>@(precio1?.ToString("0.00", Inv))</span> }</td>
+                                            @for (var c = 0; c < bb.Columnas.Count; c++)
+                                            {
+                                                var k = ClaveGuardada(vb, bb.Columnas[c]); var cel = k is not null && g.Celdas.TryGetValue(k, out var x) ? x : null;
+                                                <td class="n" data-celda-guardada="@k">
+                                                    @if (cel is not null)
+                                                    {
+                                                        @if (Editable && cel.Secuencias.Count == 1) { var sec = cel.Secuencias[0]; <input class="n" type="number" min="0" step="1" value="@cel.Cantidad.ToString("0.##", Inv)" @onchange="@(e => CambiarCantidadGuardadaAsync(sec, e.Value))" data-campo="guardada-cantidad" title="Cambia la cantidad; en 0 se elimina la línea" /> }
+                                                        else { <span>@cel.Cantidad.ToString("0.##", Inv)</span> }
+                                                    }
+                                                </td>
+                                            }
+                                            <td class="totc" data-total-fila-guardada>@g.Total.ToString("0.##", Inv)</td><td class="totc">@g.Importe.ToString("N2", Inv)</td>
+                                            @if (Generico) { <td></td> }
+                                            <td></td>
+                                        </tr>
+                                    }
+                                }
+                                @for (var i = 0; i < bb.Rows.Count; i++)
+                                {
+                                    var fi = i; var fila = bb.Rows[i];
+                                    <tr data-fila="@fi">
+                                        @if (GenFam) { <td><select data-campo="familia-real" aria-label="Familia real" disabled="@(!string.IsNullOrEmpty(FamiliaFijo))" @onchange="@(e => CambiarFamFilaAsync(fila, e.Value?.ToString()))"><option value="">— elige —</option>@foreach (var x in FamReales) { <option value="@x.Id" selected="@(fila.Fam == x.Id)">@x.Texto</option> }</select></td> }
+                                        @if (GenSub) { <td><select data-campo="sub-real" aria-label="Sub familia real" disabled="@(string.IsNullOrEmpty(FamDe(fila)) || !string.IsNullOrEmpty(SubFijo))" @onchange="@(e => CambiarSubFilaAsync(fila, e.Value?.ToString()))"><option value="">— elige —</option>@foreach (var x in SubsDe(FamDe(fila))) { <option value="@x.Id" selected="@(fila.Sub == x.Id)">@x.Texto</option> }</select></td> }
+                                        @foreach (var f in FilasConItems(bb)) { var ff = f; <td>@Combo(bb, fi, ff)</td> }
+                                        <td><select data-campo="diseno" aria-label="Diseño" @onchange="@(e => CambiarDisenoFilaAsync(fila, e.Value?.ToString()))"><option value="">— sin diseño —</option>@foreach (var x in _disenos) { <option value="@x.Id" selected="@(fila.Dis == x.Id)">@x.Texto</option> }</select></td>
+                                        <td><select data-campo="version" aria-label="Versión" disabled="@(string.IsNullOrEmpty(fila.Dis))" @onchange="@(e => CambiarVersionFilaAsync(fila, e.Value?.ToString()))"><option value="">— elige —</option>@foreach (var x in VersDe(fila.Dis)) { <option value="@x.Id" selected="@(fila.Ver?.ToString() == x.Id)">@x.Texto</option> }</select></td>
+                                        <td data-celda-precio><label style="font-size:12px;"><input type="checkbox" checked="@fila.MismoPrecio" @onchange="@(e => CambiarMismoPrecio(fila, (bool)(e.Value ?? false)))" data-campo="mismo-precio" /> Mismo para todas</label>@if (fila.MismoPrecio) { <input class="n p" type="number" min="0" step="0.01" placeholder="Precio" value="@Texto(fila.Pre, 0)" @onchange="@(e => PonerPre(fila, 0, e.Value))" data-campo="precio" data-col="0" title="Precio unitario de todas las tallas" /> }</td>
+                                        @for (var c = 0; c < bb.Columnas.Count; c++) { var ci = c; <td class="n"><input class="n" type="number" min="0" step="1" value="@Texto(fila.Can, ci)" @onchange="@(e => PonerCan(fila, ci, e.Value))" data-campo="cantidad" data-col="@ci" />@Estado(bb, fi, ci)@if (!fila.MismoPrecio) { <input class="n p" type="number" min="0" step="0.01" placeholder="Precio" value="@Texto(fila.Pre, ci)" @onchange="@(e => PonerPre(fila, ci, e.Value))" data-campo="precio" data-col="@ci" title="Precio de esta talla" /> }</td> }
+                                        <td class="totc" data-total-fila>@TotalFila(fila).ToString("0.##", Inv)</td><td class="totc" data-importe-fila>@ImporteFila(fila).ToString("N2", Inv)</td>
+                                        @if (Generico) { var mo = ModoFila(fila); <td data-modo="@mo">@(mo == "STK" ? "Stock" : mo == "PRG" ? "Programado" : mo == "INM" ? "Inmediato" : "")</td> }
+                                        @if (Inline)
+                                        {
+                                            @* cada fila nueva se graba o se cancela al final de su línea *@
+                                            <td><button type="button" class="pm-btn" disabled="@(_trabajando || !Habilitada)" @onclick="@(() => AgregarFilaAsync(fila))" data-accion="grabar-fila">Grabar</button>
+                                                <button type="button" class="pm-btn sec" @onclick="@(() => CancelarFila(bb, fila))" data-accion="cancelar-fila">Cancelar</button></td>
+                                        }
+                                        else { <td><button type="button" class="pm-btn sec" @onclick="@(() => bb.Rows.RemoveAt(fi))" data-accion="quitar-fila">Quitar</button></td> }
+                                    </tr>
+                                }
+                                <tr class="tot" data-totales><td colspan="@((GenFam ? 1 : 0) + (GenSub ? 1 : 0) + Math.Max(1, FilasConItems(bb).Count) + 3)">Total</td>@for (var c = 0; c < bb.Columnas.Count; c++) { var ci = c; <td class="n"><span class="tv">@((TotalColumna(bb, ci) + GuardadoColumna(bb, ci)).ToString("0.##", Inv))</span></td> }<td class="totc">@((bb.Rows.Sum(TotalFila) + GuardadoTotal(bb)).ToString("0.##", Inv))</td><td class="totc" data-importe-total>@((bb.Rows.Sum(ImporteFila) + GuardadoImporte(bb)).ToString("N2", Inv))</td><td colspan="@(Generico ? 2 : 1)"></td></tr>
+                                </tbody></table></div>
+                            <div style="margin-top:6px;"><button type="button" class="pm-btn sec" @onclick="@(() => bb.Rows.Add(NuevaFila()))" data-accion="agregar-fila">+ Agregar fila</button></div>
+                        }
+                    </div>
+                }
+            }
+        </div>
+    
+    };
+    private RenderFragment Botones => __builder =>
+    {
+
+        <button type="button" class="pm-btn sec" @onclick="Cancelar" data-accion="cancelar">Cancelar</button>
+        <button type="button" class="pm-btn" @onclick="AgregarAsync" disabled="@(_trabajando || !Habilitada)" data-accion="agregar">Agregar al pedido</button>
+    
+    };
+
+    /// <summary>Las especificaciones de fila que tienen ítems que ofrecer (las vacías no se muestran; su «+ ítem» sigue disponible para registrarlos).</summary>
+    private List<RcEspecificacion> FilasConItems(Bloque b) => b.Filas.Where(f => _items.TryGetValue(f.COD_ESPECIFICACION_TECNICA, out var l) && l.Count > 0).ToList();
+
+    private RenderFragment Combo(Bloque b, int fi, RcEspecificacion spec) => __builder =>
+    {
+        var fila = b.Rows[fi]; var items = _items.TryGetValue(spec.COD_ESPECIFICACION_TECNICA, out var l) ? l : new();
+        var padre = spec.COD_ESPECIFICACION_TECNICA_PADRE;
+        if (!string.IsNullOrEmpty(padre) && b.Filas.Any(f => f.COD_ESPECIFICACION_TECNICA == padre) && fila.Sel.TryGetValue(padre, out var ps) && !string.IsNullOrEmpty(ps)) items = items.Where(i => i.COD_ITEM_FATHER == ps).ToList();
+        items = items.Where(i => ColorPermitido(fila, spec.COD_ESPECIFICACION_TECNICA, i.COD_ITEM)).ToList();   // colores de las variantes del diseño y versión elegidos
+        var actual = fila.Sel.TryGetValue(spec.COD_ESPECIFICACION_TECNICA, out var v) ? v : "";
+        @* Una especificación de color muestra el color asignado a cada ítem: en la lista y en el valor elegido. *@
+        var elegido = items.FirstOrDefault(i => i.COD_ITEM == actual);
+        <select value="@actual" style="@EstiloColor(elegido)" @onchange="@(e => CambiarSel(b, fila, spec.COD_ESPECIFICACION_TECNICA, e.Value?.ToString()))" data-campo="@("esp-" + spec.COD_ESPECIFICACION_TECNICA)">
+            <option value=""></option>
+            @foreach (var it in items) { <option value="@it.COD_ITEM" style="@EstiloColor(it)" data-color="@ColorCss(it)">@it.DES_KEY</option> }
+        </select>
+    };
+
+    private RenderFragment Estado(Bloque b, int fi, int ci) => __builder =>
+    {
+        var id = IdCelda(b, fi, ci);
+        if (_msg.TryGetValue(id, out var m)) { <div class="mal" data-celda-error="@id">@m</div> }
+        else if (_res.TryGetValue(id, out var r) && r.COD_PRODUCTO is not null) { <div class="ok" data-celda-ok="@id" title="@r.DES_PRODUCTO">@r.COD_PRODUCTO</div> }
+    };
+
+}

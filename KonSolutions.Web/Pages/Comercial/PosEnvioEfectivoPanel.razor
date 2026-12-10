@@ -1,0 +1,141 @@
+@using System.Globalization
+@using System.Net.Http.Json
+@using KONSolutions.Shared.Common
+@using KONSolutions.Shared.Models.Comercial
+@inject HttpClient Http
+
+@* Enviar efectivo a otra caja (queda en transito hasta que la caja destino lo confirme) o depositarlo en una cuenta de la empresa. El motivo es obligatorio. *@
+<div data-panel="envio-efectivo" class="mt-4">
+    <MudText Typo="Typo.subtitle1" Class="mb-2"><b>Enviar efectivo</b></MudText>
+    @if (_datos is null)
+    {
+        <MudText Style="opacity:.6;" data-aviso="@(_error is null ? "cargando-envio" : "error-envio")">@(_error ?? "Cargando...")</MudText>
+    }
+    else
+    {
+        @if (_error is not null) { <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2" data-aviso="error-envio">@_error</MudAlert> }
+        <MudGrid Spacing="3">
+            <MudItem xs="12" md="6">
+                <MudPaper Elevation="0" Class="pa-3" Style="border:1px solid var(--line);" data-seccion="enviar">
+                    <div class="d-flex gap-2 mb-2">
+                        <MudButton Size="Size.Small" Variant="@(_aBanco ? Variant.Outlined : Variant.Filled)" Color="Color.Primary" OnClick="@(() => Destino(false))" data-destino="caja">A otra caja</MudButton>
+                        <MudButton Size="Size.Small" Variant="@(_aBanco ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" OnClick="@(() => Destino(true))" data-destino="banco">Al banco</MudButton>
+                    </div>
+                    <MudText Typo="Typo.caption" Class="d-block mb-3" data-v="disponible">Efectivo disponible en @_datos.Caja.DES_CAJA: <b>@N2(_datos.Caja.VAL_DISPONIBLE)</b></MudText>
+                    @if (!_aBanco)
+                    {
+                        <MudSelect T="string" Label="Caja destino" Dense="true" Variant="Variant.Outlined" Value="_caja" ValueChanged="@(v => { _caja = v; })" Class="mb-3" data-campo="caja-destino">
+                            @foreach (var c in _datos.Cajas) { <MudSelectItem T="string" Value="@c.COD_CAJA">@c.DES_CAJA</MudSelectItem> }
+                        </MudSelect>
+                        @if (_datos.Cajas.Count == 0) { <MudText Typo="Typo.caption" Class="d-block mb-3" Style="opacity:.7;" data-aviso="sin-cajas">No hay otras cajas.</MudText> }
+                    }
+                    else
+                    {
+                        <MudSelect T="string" Label="Cuenta bancaria de la empresa" Dense="true" Variant="Variant.Outlined" Value="_cuenta" ValueChanged="@(v => { _cuenta = v; })" Class="mb-3" data-campo="cuenta-destino">
+                            @foreach (var c in _datos.Cuentas) { <MudSelectItem T="string" Value="@(c.COD_BANCO + "|" + c.NUM_CUENTA_BANCARIA)">@c.DES_BANCO @c.NUM_CUENTA_BANCARIA</MudSelectItem> }
+                        </MudSelect>
+                        @if (_datos.Cuentas.Count == 0) { <MudText Typo="Typo.caption" Class="d-block mb-3" Style="opacity:.7;" data-aviso="sin-cuentas">No hay cuentas de la empresa en soles.</MudText> }
+                    }
+                    <MudNumericField T="decimal?" Label="Importe (S/)" Dense="true" Variant="Variant.Outlined" Min="0" Value="_importe" ValueChanged="@(v => { _importe = v; })" Class="mb-3" data-campo="importe" />
+                    <MudTextField T="string" Label="Motivo (obligatorio)" Dense="true" Variant="Variant.Outlined" MaxLength="200" Value="_motivo" ValueChanged="@(v => { _motivo = v; })" Class="mb-3" data-campo="motivo-envio" />
+                    <div class="mt-2">
+                        <MudButton Variant="Variant.Filled" Style="@EstilosBoton.Confirmar" Size="Size.Small" Disabled="@(!PuedeEnviar || _trabajando)" OnClick="Enviar" data-accion="enviar-efectivo">@(_aBanco ? "Depositar" : "Enviar efectivo")</MudButton>
+                    </div>
+                </MudPaper>
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudPaper Elevation="0" Class="pa-3" Style="border:1px solid var(--line);" data-seccion="por-recibir">
+                    <MudText Typo="Typo.subtitle2" Class="mb-1">Por recibir en tu caja</MudText>
+                    @if (_datos.PorRecibir.Count == 0) { <MudText Style="opacity:.6;" data-aviso="nada-por-recibir">No tienes envíos por recibir.</MudText> }
+                    else
+                    {
+                        <MudTextField T="string" Label="Motivo para rechazar" Dense="true" Variant="Variant.Outlined" MaxLength="200" Value="_motivoRechazo" ValueChanged="@(v => { _motivoRechazo = v; })" data-campo="motivo-rechazo" />
+                        @foreach (var e in _datos.PorRecibir)
+                        {
+                            <div class="d-flex align-center justify-space-between gap-2 mono" data-recibir="@e.NUM_ENVIO">
+                                <span>@e.DES_CAJA_ORIGEN · @N2(e.VAL_IMPORTE) · @e.DES_MOTIVO</span>
+                                <span>
+                                    <MudButton Size="Size.Small" Variant="Variant.Filled" Style="@EstilosBoton.Confirmar" Disabled="_trabajando" OnClick="@(() => Confirmar(e.NUM_ENVIO))" data-accion="confirmar-envio">Confirmar</MudButton>
+                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="@(_trabajando || string.IsNullOrWhiteSpace(_motivoRechazo))" OnClick="@(() => Rechazar(e.NUM_ENVIO))" data-accion="rechazar-envio">Rechazar</MudButton>
+                                </span>
+                            </div>
+                        }
+                    }
+                </MudPaper>
+            </MudItem>
+            <MudItem xs="12">
+                <MudPaper Elevation="0" Class="pa-3" Style="border:1px solid var(--line);" data-seccion="movimientos-envio">
+                    <MudText Typo="Typo.subtitle2" Class="mb-1">Envíos recientes</MudText>
+                    @if (_datos.Movimientos.Count == 0) { <MudText Style="opacity:.6;" data-aviso="sin-envios">Sin envíos en los últimos 7 días.</MudText> }
+                    @foreach (var m in _datos.Movimientos)
+                    {
+                        <div class="d-flex justify-space-between mono" data-movimiento="@m.NUM_ENVIO">
+                            <span>@m.FEC_REGISTRO.ToString("dd/MM HH:mm") · @(m.FLG_ENVIADO ? "Enviado a" : "Recibido de") @(m.FLG_ENVIADO ? m.DES_DESTINO : m.COD_CAJA_ORIGEN) · @m.DES_MOTIVO@(string.IsNullOrEmpty(m.DES_MOTIVO_RESPUESTA) ? "" : " (" + m.DES_MOTIVO_RESPUESTA + ")")</span>
+                            <span>@(m.FLG_ENVIADO ? "−" : "+")@N2(m.VAL_IMPORTE) <MudChip T="string" Size="Size.Small" data-estado="@m.COD_ESTADO_ALIAS">@Estado(m.COD_ESTADO_ALIAS)</MudChip></span>
+                        </div>
+                    }
+                </MudPaper>
+            </MudItem>
+        </MudGrid>
+    }
+</div>
+
+@code {
+    [Parameter] public EventCallback OnCambio { get; set; }
+    private PosEnvioDatos? _datos;
+    private string? _error, _caja, _cuenta, _motivo, _motivoRechazo;
+    private decimal? _importe;
+    private bool _aBanco, _trabajando;
+    private static string N2(decimal v) => v.ToString("N2", CultureInfo.InvariantCulture);
+    private static string Estado(string a) => a switch { "ENV" => "En tránsito", "REC" => "Recibido", "REJ" => "Rechazado / anulado", "DEP" => "Depositado", _ => a };
+
+    private bool PuedeEnviar => _datos is not null && (_aBanco ? !string.IsNullOrEmpty(_cuenta) : !string.IsNullOrEmpty(_caja))
+        && _importe is > 0 && _importe <= _datos.Caja.VAL_DISPONIBLE && !string.IsNullOrWhiteSpace(_motivo);
+
+    protected override async Task OnInitializedAsync() { _error = null; await Cargar(); }
+    private void Destino(bool banco) { _aBanco = banco; _error = null; }
+
+    private async Task Cargar()
+    {
+        try
+        {
+            var resp = await Http.GetAsync($"{ApiRoutes.Comercial.Pos}/caja/envios");
+            ApiResponse<PosEnvioDatos>? body = null;
+            try { body = await resp.Content.ReadFromJsonAsync<ApiResponse<PosEnvioDatos>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+            if (!resp.IsSuccessStatusCode || body?.Data is null) { _error = body?.Message ?? $"No se pudo leer los envíos ({(int)resp.StatusCode})."; return; }
+            _datos = body.Data;
+        }
+        catch (Exception ex) { _error = ex.Message; }
+    }
+
+    private async Task Llama(Func<Task<HttpResponseMessage>> f, string fallo, Action? alExito = null)
+    {
+        _trabajando = true; _error = null;
+        try
+        {
+            var resp = await f();
+            if (!resp.IsSuccessStatusCode)
+            {
+                ApiResponse<object>? body = null; try { body = await resp.Content.ReadFromJsonAsync<ApiResponse<object>>(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+                _error = body?.Message ?? $"{fallo} ({(int)resp.StatusCode}).";
+            }
+            else { alExito?.Invoke(); }
+            await Cargar();
+            if (resp.IsSuccessStatusCode) await OnCambio.InvokeAsync();
+        }
+        catch (Exception ex) { _error = ex.Message; }
+        finally { _trabajando = false; }
+    }
+
+    private Task Enviar()
+    {
+        var dto = new PosEnvioDto { VAL_IMPORTE = _importe ?? 0, DES_MOTIVO = _motivo?.Trim() };
+        if (_aBanco) { var p = (_cuenta ?? "").Split('|', 2); dto.COD_BANCO_DESTINO = p[0]; dto.NUM_CUENTA_BANCARIA_DESTINO = p.Length > 1 ? p[1] : null; }
+        else dto.COD_CAJA_DESTINO = _caja;
+        return Llama(() => Http.PostAsJsonAsync($"{ApiRoutes.Comercial.Pos}/caja/envios", dto), "No se pudo enviar el efectivo", () => { _importe = null; _motivo = null; });
+    }
+
+    private Task Confirmar(int n) => Llama(() => Http.PostAsync($"{ApiRoutes.Comercial.Pos}/caja/envios/{n}/confirmar", null), "No se pudo confirmar la recepción");
+
+    private Task Rechazar(int n) => Llama(() => Http.PostAsJsonAsync($"{ApiRoutes.Comercial.Pos}/caja/envios/{n}/rechazar", new PosEnvioRespuestaDto { DES_MOTIVO = _motivoRechazo?.Trim() }), "No se pudo rechazar el envío", () => _motivoRechazo = null);
+}

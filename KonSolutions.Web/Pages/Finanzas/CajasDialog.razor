@@ -1,0 +1,93 @@
+﻿@using TipoModel = KONSolutions.Shared.Models.Finanzas.Cajas
+@inject HttpClient Http
+@inject ISnackbar Snackbar
+@inject ErrorLogService ErrorLog
+@inject IDialogService DialogService
+
+<MudDialog>
+    <TitleContent>
+        <CrudDialogTitle Modo="Modo" Descripcion="@Item?.DES_CAJA" />
+    </TitleContent>
+    <DialogContent>
+        <EditForm Model="_model" OnValidSubmit="Submit">
+            <DataAnnotationsValidator />
+            <CampoTexto Tabla="FINANZAS.CAJAS" Columna="COD_CAJA"
+                        @bind-Value="_model.COD_CAJA" Disabled="@(!_esNuevo || _readonly)" Obligatorio="@_esNuevo" />
+            <CampoTexto Tabla="FINANZAS.CAJAS" Columna="DES_CAJA"
+                        @bind-Value="_model.DES_CAJA" Disabled="_readonly" Obligatorio="true" />
+            <AriaCombo TItem="ComboboxItem" Items="_sucursales" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)"
+                       Value="@_model.COD_SUCURSAL" ValueChanged="OnSucursal" Columna="COD_SUCURSAL" Label="Sucursal" Disabled="_readonly" Class="mb-3" />
+            <AriaCombo TItem="ComboboxItem" Items="_zonas" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)"
+                       @bind-Value="_model.COD_ZONIFICACION" Label="Zona (opcional)" Disabled="@(_readonly || string.IsNullOrEmpty(_model.COD_SUCURSAL))" Class="mb-3" />
+            <MudNumericField T="int?" @bind-Value="_model.NUM_SERIE" Label="Serie de comprobantes" Variant="Variant.Outlined" Min="0" HideSpinButtons="true" Disabled="_readonly" Class="mb-3" />
+            <AriaCombo TItem="ComboboxItem" Items="_cuentas" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)"
+                       @bind-Value="_model.COD_CUENTA_CONTABLE" Columna="COD_CUENTA_CONTABLE" Label="Cuenta contable" Disabled="_readonly" Class="mb-3" />
+            <EstadoCombo DesTabla="FINANZAS.CAJAS" @bind-Value="_model.COD_ESTADO"
+                         CodTipoEstadoChanged="@(v => _model.COD_TIPO_ESTADO = v)" Disabled="_readonly" Class="mb-3" />
+            <CrudDialogActions Modo="Modo" Saving="_saving"
+                               OnCancel="@(() => MudDialog.Cancel())" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        </EditForm>
+    </DialogContent>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public TipoModel? Item { get; set; }
+    [Parameter] public CrudModo Modo { get; set; }
+    [Parameter] public string? CodAplicacion { get; set; }
+    [Parameter] public string? CodOpcionAplicacion { get; set; }
+
+    private TipoModel _model = new();
+    private bool _esNuevo, _saving;
+    private bool _readonly => Modo == CrudModo.Read || Modo == CrudModo.Delete;
+    private List<ComboboxItem> _sucursales = new(), _cuentas = new(), _zonas = new();
+
+    private async Task OnSucursal(string? v)
+    {
+        _model.COD_SUCURSAL = v ?? string.Empty; _model.COD_ZONIFICACION = null;
+        _zonas = string.IsNullOrEmpty(v) ? new() : await CargarCombo($"{ApiRoutes.Zonificacion.Zonificaciones}/combobox/{Uri.EscapeDataString(v)}");
+    }
+
+    private async Task<List<ComboboxItem>> CargarCombo(string ruta)
+    {
+        try { return (await Http.GetFromJsonAsync<KONSolutions.Shared.Common.ApiResponse<List<ComboboxItem>>>(ruta))?.Data ?? new(); }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(CajasDialog), nameof(CargarCombo)); return new(); }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _esNuevo = Modo == CrudModo.Create;
+        if (Item is not null)
+            _model = new TipoModel
+            {
+            COD_CAJA = Item.COD_CAJA,
+            DES_CAJA = Item.DES_CAJA,
+            COD_SUCURSAL = Item.COD_SUCURSAL,
+            COD_ZONIFICACION = Item.COD_ZONIFICACION,
+            NUM_SERIE = Item.NUM_SERIE,
+            COD_CUENTA_CONTABLE = Item.COD_CUENTA_CONTABLE,
+                COD_TIPO_ESTADO = Item.COD_TIPO_ESTADO, COD_ESTADO = Item.COD_ESTADO
+            };
+        _sucursales = await CargarCombo(ApiRoutes.Estandar.SucursalesCombobox);
+        _cuentas = await CargarCombo($"{ApiRoutes.Contabilidad.CuentasContables}/combobox");
+        if (!string.IsNullOrEmpty(_model.COD_SUCURSAL)) _zonas = await CargarCombo($"{ApiRoutes.Zonificacion.Zonificaciones}/combobox/{Uri.EscapeDataString(_model.COD_SUCURSAL)}");
+    }
+
+    private async Task Submit()
+    {
+        _saving = true;
+        var ruta = ApiRoutes.Finanzas.Cajas;
+        if (Modo == CrudModo.Delete)
+        {
+            var rd = await Http.DeleteAsync($"{ruta}/{Uri.EscapeDataString(_model.COD_CAJA)}");
+            _saving = false;
+            if (rd.IsSuccessStatusCode) { Snackbar.Add("Eliminado.", Severity.Success); MudDialog.Close(DialogResult.Ok(true)); }
+            else await ErrorDialogHelper.MostrarAsync(rd, ErrorLog, DialogService, nameof(CajasDialog), nameof(Submit), "No se pudo eliminar el registro");
+            return;
+        }
+        var resp = await Http.GuardarAsync(ruta, _model, _esNuevo);
+        _saving = false;
+        if (resp.IsSuccessStatusCode) { Snackbar.Add(_esNuevo ? "Creado." : "Modificado.", Severity.Success); MudDialog.Close(DialogResult.Ok(true)); }
+        else await ErrorDialogHelper.MostrarAsync(resp, ErrorLog, DialogService, nameof(CajasDialog), nameof(Submit));
+    }
+}

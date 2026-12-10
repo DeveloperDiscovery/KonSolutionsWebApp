@@ -1,0 +1,113 @@
+@using ProdModel = KONSolutions.Shared.Models.Comercial.ComercialCatalogoProductoFiltro
+@using ClaModel = KONSolutions.Shared.Models.Comercial.ComercialCatalogoClasificacion
+@inject HttpClient Http
+@inject ErrorLogService ErrorLog
+@inject ConfigService ConfigSvc
+
+@* SELECCION MULTIPLE: productos que todavía no están en el catálogo, por grupo / familia / subfamilia y/o tipo de producto. Los combos se reconocen por su familia. *@
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2"><MudIcon Icon="@Icons.Material.Filled.PlaylistAdd" Color="Color.Primary" /><span>Agregar productos al catálogo @NumCatalogo</span></div>
+    </TitleContent>
+    <DialogContent>
+        <style>
+            .kx-ag-grid { height:48vh; }
+            .kx-ag-grid .mud-table { height:100%; display:flex; flex-direction:column; }
+            .kx-ag-grid .mud-table-container { flex:1 1 auto; min-height:0; height:auto !important; overflow:auto; }
+        </style>
+        <MudGrid Spacing="2" Class="mb-1">
+            <MudItem xs="12" sm="6" md="3">
+                <AriaCombo TItem="ComboboxItem" Items="_grupos" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_grupo" ValueChanged="OnGrupo" Label="Grupo" Class="mb-0" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <AriaCombo TItem="ComboboxItem" Items="_familias" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_familia" ValueChanged="OnFamilia" Label="Familia" Disabled="@string.IsNullOrEmpty(_grupo)" Class="mb-0" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <AriaCombo TItem="ComboboxItem" Items="_subfamilias" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" Value="@_sub" ValueChanged="@(v => { _sub = v; return Task.CompletedTask; })" Label="Subfamilia" Disabled="@string.IsNullOrEmpty(_familia)" Class="mb-0" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <AriaCombo TItem="ComboboxItem" Items="_tipos" TextFunc="@(x => $"{x.Id} - {x.Texto}")" ValueFunc="@(x => x.Id)" @bind-Value="_tipo" Label="Tipo de producto" Class="mb-0" />
+            </MudItem>
+            <MudItem xs="12" md="9"><MudTextField T="string" @bind-Value="_texto" Label="Código o descripción" Immediate="false" OnKeyUp="@(e => e.Key == "Enter" ? Buscar() : Task.CompletedTask)" Class="mb-0" /></MudItem>
+            <MudItem xs="12" md="3" Class="d-flex align-center"><MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Search" OnClick="Buscar" FullWidth="true">Buscar</MudButton></MudItem>
+        </MudGrid>
+        <MudPaper Elevation="0" Class="kx-ag-grid" Style="border:1px solid var(--line);">
+            <MudDataGrid T="ProdModel" Items="_productos" Dense="true" Hover="true" Striped="true" Height="100%" FixedHeader="true" MultiSelection="true"
+                         @bind-SelectedItems="_seleccion" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica">
+                <Columns>
+                    <SelectColumn T="ProdModel" />
+                    <PropertyColumn Property="x => x.COD_PRODUCTO" Title="Código" Width="150px" />
+                    <PropertyColumn Property="x => x.DES_PRODUCTO" Title="Producto" />
+                    <PropertyColumn Property="x => x.DES_FAMILIA_PRODUCTO" Title="Familia" Width="170px" />
+                    <PropertyColumn Property="x => x.DES_SUB_FAMILIA_PRODUCTO" Title="Subfamilia" Width="190px" />
+                    <TemplateColumn Title="Combo" Sortable="false" Width="90px">
+                        <CellTemplate>@if (context.Item.FLG_COMBO) { <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">COMBO</MudChip> }</CellTemplate>
+                    </TemplateColumn>
+                </Columns>
+                <NoRecordsContent><MudText Class="pa-6 mono" Style="opacity:.5;">@(_buscado ? "No hay productos para ese filtro (o ya están todos en el catálogo)." : "Elige el filtro y pulsa Buscar.")</MudText></NoRecordsContent>
+                <PagerContent><MudDataGridPager T="ProdModel" /></PagerContent>
+            </MudDataGrid>
+        </MudPaper>
+        <MudText Class="mono mt-1" Style="opacity:.65;font-size:.78rem;">
+            @_productos.Count productos · @_seleccion.Count seleccionados @(_seleccion.Count(x => x.FLG_COMBO) is var nc and > 0 ? $"({nc} combos: se agregan con sus componentes y su precio lo define la suma de ellos)" : "")
+        </MudText>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => MudDialog.Cancel())" Variant="Variant.Filled" Style="@EstilosBoton.Cancelar">Cancelar</MudButton>
+        <MudButton OnClick="SeleccionarTodos" Variant="Variant.Text" Disabled="@(_productos.Count == 0)">Seleccionar todos</MudButton>
+        <MudButton OnClick="@(() => MudDialog.Close(DialogResult.Ok(_seleccion.ToList())))" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" Disabled="@(_seleccion.Count == 0)">Agregar (@_seleccion.Count)</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public int NumCatalogo { get; set; }
+
+    private List<ClaModel> _clasif = new();
+    private List<ComboboxItem> _grupos = new(), _familias = new(), _subfamilias = new(), _tipos = new();
+    private List<ProdModel> _productos = new();
+    private HashSet<ProdModel> _seleccion = new();
+    private string? _grupo, _familia, _sub, _tipo, _texto;
+    private bool _buscado;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            _clasif = (await Http.GetFromJsonAsync<ApiResponse<List<ClaModel>>>($"{ApiRoutes.Comercial.CatalogosPrecios}/clasificacion"))?.Data ?? new();
+            _grupos = _clasif.GroupBy(x => x.COD_GRUPO_PRODUCTO).Select(g => new ComboboxItem { Id = g.Key, Texto = g.First().DES_GRUPO_PRODUCTO ?? "" }).ToList();
+            _tipos = (await Http.GetFromJsonAsync<ApiResponse<List<ComboboxItem>>>(ApiRoutes.Estandar.TiposProductoCombobox))?.Data ?? new();
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialCatalogosPreciosAgregarDialog), nameof(OnInitializedAsync)); }
+    }
+
+    private Task OnGrupo(string? v)
+    {
+        _grupo = string.IsNullOrEmpty(v) ? null : v; _familia = null; _sub = null; _subfamilias = new();
+        _familias = _clasif.Where(x => x.COD_GRUPO_PRODUCTO == _grupo && x.COD_FAMILIA_PRODUCTO is not null).GroupBy(x => x.COD_FAMILIA_PRODUCTO!)
+            .Select(g => new ComboboxItem { Id = g.Key, Texto = g.First().DES_FAMILIA_PRODUCTO ?? "" }).ToList();
+        return Task.CompletedTask;
+    }
+
+    private Task OnFamilia(string? v)
+    {
+        _familia = string.IsNullOrEmpty(v) ? null : v; _sub = null;
+        _subfamilias = _clasif.Where(x => x.COD_GRUPO_PRODUCTO == _grupo && x.COD_FAMILIA_PRODUCTO == _familia && x.COD_SUB_FAMILIA_PRODUCTO is not null)
+            .Select(x => new ComboboxItem { Id = x.COD_SUB_FAMILIA_PRODUCTO!, Texto = x.DES_SUB_FAMILIA_PRODUCTO ?? "" }).ToList();
+        return Task.CompletedTask;
+    }
+
+    private async Task Buscar()
+    {
+        _buscado = true; _seleccion = new();
+        static string P(string n, string? v) => string.IsNullOrWhiteSpace(v) ? "" : $"&{n}={Uri.EscapeDataString(v)}";
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<List<ProdModel>>>($"{ApiRoutes.Comercial.CatalogosPrecios}/{NumCatalogo}/productos-filtro?x=1{P("grupo", _grupo)}{P("familia", _familia)}{P("subFamilia", _sub)}{P("tipoProducto", _tipo)}{P("search", _texto)}");
+            _productos = r?.Data ?? new();
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(ComercialCatalogosPreciosAgregarDialog), nameof(Buscar)); _productos = new(); }
+    }
+
+    private void SeleccionarTodos() => _seleccion = new HashSet<ProdModel>(_productos);
+}

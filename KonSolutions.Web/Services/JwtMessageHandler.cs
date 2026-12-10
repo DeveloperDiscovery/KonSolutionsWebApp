@@ -107,7 +107,7 @@ public class JwtMessageHandler : DelegatingHandler
                 token = await _localStorage.GetItemAsync<string>("authToken");
                 if (!string.IsNullOrWhiteSpace(token)) _tokenEnMemoria = token;
             }
-            catch { /* sin token se sigue sin cabecera: el 401 lo maneja el bloque de abajo */ }
+            catch (Exception exIgn) { Seguro.Ignorar(exIgn); /* sin token se sigue sin cabecera: el 401 lo maneja el bloque de abajo */ }
         }
 
         if (!string.IsNullOrWhiteSpace(token))
@@ -115,7 +115,7 @@ public class JwtMessageHandler : DelegatingHandler
 
         var sinSpinner = request.Options.TryGetValue(SinSpinnerKey, out var s) && s;
         var mostrarSpinner = !SplashActivo && !sinSpinner && !ControlCambiosActivo;
-        if (mostrarSpinner) { try { await _js.InvokeVoidAsync("cursorBusy.show"); } catch { } }
+        if (mostrarSpinner) { try { await _js.InvokeVoidAsync("cursorBusy.show"); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); } }
         try
         {
             var response = await base.SendAsync(request, cancellationToken);
@@ -136,7 +136,7 @@ public class JwtMessageHandler : DelegatingHandler
         }
         finally
         {
-            if (mostrarSpinner) { try { await _js.InvokeVoidAsync("cursorBusy.hide"); } catch { } }
+            if (mostrarSpinner) { try { await _js.InvokeVoidAsync("cursorBusy.hide"); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); } }
         }
     }
 
@@ -161,13 +161,13 @@ public class JwtMessageHandler : DelegatingHandler
             foreach (var k in claves.Where(k => k.StartsWith("botonesTreeview_")).ToList())
                 await _localStorage.RemoveItemAsync(k);
         }
-        catch { }
-        try { _authProvider.NotifyUserLogout(); } catch { }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+        try { _authProvider.NotifyUserLogout(); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
         // Dos vías redundantes hacia el mismo destino: NavigateTo(forceLoad:true) es la forma
         // "correcta" en Blazor, pero no lanza excepción aunque el navegador por algún motivo no
         // llegue a navegar — con eso solo, un fallo silencioso ahí dejaba la app mostrando 401
         // en consola para siempre. location.replace por JS directo es la red de seguridad.
-        try { _nav.NavigateTo("/login?expirada=1", forceLoad: true); } catch { }
-        try { await _js.InvokeVoidAsync("eval", "location.replace('/login?expirada=1')"); } catch { }
+        try { _nav.NavigateTo("/login?expirada=1", forceLoad: true); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
+        try { await _js.InvokeVoidAsync("eval", "location.replace('/login?expirada=1')"); } catch (Exception exIgn) { Seguro.Ignorar(exIgn); }
     }
 }

@@ -34,6 +34,7 @@ public static class ApiRoutes
             $"{Prefix}/administracion/areas-cargos-entidades/por-centro-costo/{Uri.EscapeDataString(codCentroCosto)}";
         public const string AreasCombobox = $"{Prefix}/administracion/areas/combobox";
         public const string CargosCombobox = $"{Prefix}/administracion/cargos/combobox";
+        public const string ProgramacionTurnos = $"{Prefix}/administracion/programacion-turnos";
     }
 
     public static class Contabilidad
@@ -173,6 +174,7 @@ public static class ApiRoutes
 
     public static class Estandar
     {
+        public const string GrillasLayout         = $"{Prefix}/estandar/grillas-layout";
         public const string TiposUso              = $"{Prefix}/estandar/tipos-uso";
         public const string TiposUsoCombobox      = $"{TiposUso}/combobox";
         public const string EntidadesUsuariosComerciales  = $"{Prefix}/estandar/entidades-usuarios-sugeridos/comerciales";
@@ -181,12 +183,16 @@ public static class ApiRoutes
         public const string TiposSucursalesCombobox = $"{TiposSucursales}/combobox";
         public const string Sucursales              = $"{Prefix}/estandar/sucursales";
         public const string SucursalesCombobox      = $"{Sucursales}/combobox";
+        public const string TurnosTrabajo           = $"{Prefix}/estandar/turnos-trabajo";
+        public const string TurnosTrabajoCombobox   = $"{TurnosTrabajo}/combobox";
         public const string SucursalesLoadcombos    = $"{Sucursales}/loadcombos";
         public const string EstadosCombobox       = $"{Prefix}/estandar/estados/combobox";
         public const string TiposEstados          = $"{Prefix}/estandar/tipos-estados";
         public const string TiposEstadosCombobox  = $"{TiposEstados}/combobox";
         public const string TablasTiposEstado           = $"{Prefix}/estandar/tablas-tipos-estado";
         public const string TablasTiposEstadoDisponibles = $"{TablasTiposEstado}/tablas-disponibles";
+        public const string TablasTiposMotivo           = $"{Prefix}/estandar/tablas-tipos-motivos";
+        public const string TablasTiposMotivoDisponibles = $"{TablasTiposMotivo}/tablas-disponibles";
         public const string Estados               = $"{Prefix}/estandar/estados";
         public const string EstadosPorTipo        = $"{Estados}/por-tipo";
         public const string EstadosImportEstandar = $"{Estados}/import-estandar";
@@ -265,6 +271,7 @@ public static class ApiRoutes
         public const string TiposMenuOpciones              = $"{Prefix}/estandar/tipos-menu-opciones";
         public const string TiposMenuOpcionesCombobox      = $"{TiposMenuOpciones}/combobox";
         public const string ClasesOperacion              = $"{Prefix}/estandar/clases-operacion";
+        public const string EntidadesTipoPrecio = $"{Prefix}/estandar/entidades-tipo-precio";
         public const string ClasesOperacionCombobox      = $"{ClasesOperacion}/combobox";
         public const string TiposOperacion               = $"{Prefix}/estandar/tipos-operacion";
         public const string TiposOperacionCombobox       = $"{TiposOperacion}/combobox";
@@ -310,6 +317,7 @@ public static class ApiRoutes
         public const string MatrizTiposOperacionCalculo = $"{Prefix}/estandar/matriz-tipos-operacion/calculo";
         public const string MatrizTiposOperacionComprobantes = $"{Prefix}/estandar/matriz-tipos-operacion/comprobantes";
         public const string MatrizTiposOperacionFormulas = $"{Prefix}/estandar/matriz-tipos-operacion/formulas";
+        public const string MatrizProductos = $"{Prefix}/estandar/matriz-productos";
         public const string OpcionesProcesosEstadosFlujos = $"{Prefix}/estandar/opciones-procesos-estados-flujos";
         public const string OpcionesProcesosEstadosFlujosDependencia = $"{Prefix}/estandar/opciones-procesos-estados-flujos-dependencia";
         public const string OpcionesProcesosEstadosFlujosDependenciaValidar = $"{Prefix}/estandar/opciones-procesos-estados-flujos-dependencia/validar";
@@ -317,6 +325,7 @@ public static class ApiRoutes
         public const string Periodos = $"{Prefix}/estandar/periodos";
         public const string PeriodosSearch = $"{Prefix}/estandar/periodos/search";
         public const string ProductosCombobox = $"{Prefix}/estandar/productos/combobox";
+        public const string ProductosComboboxServicios = $"{Prefix}/estandar/productos/combobox-servicios";
         public const string ProductosEspecificacionesArbol = $"{Prefix}/estandar/productos/especificaciones-arbol";
         public const string ProductosFiltrarEspecificaciones = $"{Prefix}/estandar/productos/filtrar-especificaciones";
         public const string SucursalesSerieComprobante = $"{Prefix}/estandar/sucursales-serie-comprobante";
@@ -343,6 +352,37 @@ public static class ApiRoutes
         public const string FormasPago                   = $"{Prefix}/comercial/formas-pago";
         public const string FormasPagoCombobox           = $"{FormasPago}/combobox";
         public const string TiposTransporte              = $"{Prefix}/comercial/tipos-transporte";
+        public const string Pos                          = $"{Prefix}/comercial/pos";
+        public const string TiposUnidadComercial         = $"{Prefix}/comercial/tipos-unidad-comercial";
+        public const string RegistroVentas               = $"{Prefix}/comercial/registro-ventas";
+        public const string UnidadesNegocio              = $"{Prefix}/comercial/unidades-negocio";
+        public const string UnidadesNegocioCombobox      = $"{UnidadesNegocio}/combobox";
+        public const string TiposUnidadNegocio           = $"{Prefix}/comercial/tipos-unidad-negocio";
+        public const string TiposUnidadNegocioCombobox   = $"{TiposUnidadNegocio}/combobox";
+        public const string CanalesVenta                 = $"{Prefix}/comercial/canales-venta";
+        public const string CanalesVentaCombobox         = $"{CanalesVenta}/combobox";
+        public const string SubCanalesVenta              = $"{Prefix}/comercial/sub-canales-venta";
+        public const string TiposUnidadComercialCombobox = $"{TiposUnidadComercial}/combobox";
+        public const string CatalogosPrecios             = $"{Prefix}/comercial/catalogos-precios";
+        public const string CatalogosPreciosVigencias    = $"{Prefix}/comercial/catalogos-precios-vigencias";
+        public const string CatalogosPreciosTemporadasCombo = $"{CatalogosPrecios}/temporadas-combo";
+        public static string CatalogosPreciosColeccionesCombo(int numTemporada, decimal? codEntidad) => $"{CatalogosPrecios}/colecciones-combo/{numTemporada}" + (codEntidad is null ? "" : $"?codEntidad={codEntidad.Value.ToString("0", System.Globalization.CultureInfo.InvariantCulture)}");
+        public static string CatalogosPreciosTemporadasComboDe(decimal? codEntidad) => CatalogosPreciosTemporadasCombo + (codEntidad is null ? "" : $"?codEntidad={codEntidad.Value.ToString("0", System.Globalization.CultureInfo.InvariantCulture)}");
+        public const string CatalogosPreciosDetalle      = $"{Prefix}/comercial/catalogos-precios-detalle";
+        public const string CatalogosPreciosDetalleCombo = $"{Prefix}/comercial/catalogos-precios-detalle-combo";
+        public const string TiposCatalogoPrecios         = $"{Prefix}/comercial/tipos-catalogo-precios";
+        public const string TiposCatalogoPreciosCombobox = $"{TiposCatalogoPrecios}/combobox";
+        public const string UnidadesComerciales          = $"{Prefix}/comercial/unidades-comerciales";
+        public const string UnidadesComercialesCombobox  = $"{UnidadesComerciales}/combobox";
+        public const string UnidadesComercialesUbicar    = $"{UnidadesComerciales}/ubicar";
+        public const string UnidadesComercialesCasillerosGenerar = $"{UnidadesComerciales}/casilleros/generar";
+        public const string UnidadesComercialesCasilleros_Update = $"{UnidadesComerciales}/casilleros";
+        public static string UnidadesComercialesZonaPlano(string codSucursal, string codZonificacion) =>
+            $"{UnidadesComerciales}/zona-plano/{Uri.EscapeDataString(codSucursal)}/{Uri.EscapeDataString(codZonificacion)}";
+        public static string UnidadesComercialesLocker(short num)     => $"{UnidadesComerciales}/{num}/locker";
+        public static string UnidadesComercialesCasilleros(short num) => $"{UnidadesComerciales}/{num}/casilleros";
+        public static string UnidadesComercialesPorZona(string codSucursal, string codZonificacion) =>
+            $"{UnidadesComerciales}/por-zona/{Uri.EscapeDataString(codSucursal)}/{Uri.EscapeDataString(codZonificacion)}";
         public const string TiposTransporteCombobox      = $"{TiposTransporte}/combobox";
         public const string FasesIncoterm                = $"{Prefix}/comercial/fases-incoterm";
         public const string FasesIncotermCombobox        = $"{FasesIncoterm}/combobox";
@@ -393,6 +433,9 @@ public static class ApiRoutes
         public const string EntidadesProductos = $"{Prefix}/comercial/entidades-productos";
         public const string EntidadesProductosTiposPrecios = $"{Prefix}/comercial/entidades-productos-tipos-precios";
         public const string EntidadesPurchaseOrders = $"{Prefix}/comercial/entidades-purchase-orders";
+        public const string EntidadesPurchaseOrdersEspecificaciones = $"{Prefix}/comercial/entidades-purchase-orders-especificaciones-po";
+        public const string DisenosColores = $"{Prefix}/comercial/disenos-colores";
+        public const string EntidadesPurchaseOrdersProducto = $"{Prefix}/comercial/entidades-purchase-orders-producto";
         public const string EntidadesPurchaseOrdersById = $"{Prefix}/comercial/entidades-purchase-orders/byid";
         public const string EntidadesPurchaseOrdersDespacho = $"{Prefix}/comercial/entidades-purchase-orders-despacho";
         public const string EntidadesPurchaseOrdersEspecificacionesTecnicas = $"{Prefix}/comercial/entidades-purchase-orders-especificaciones-tecnicas";
@@ -405,6 +448,15 @@ public static class ApiRoutes
         public const string RegistroComprasImportarXml = $"{RegistroCompras}/importar-xml";
         public const string RegistroComprasImportarCarpeta = $"{RegistroCompras}/importar-carpeta";
         public const string PedidosComerciales = $"{Prefix}/comercial/pedidos-comerciales";
+        public const string RegistroComercial = $"{Prefix}/comercial/registro-comercial";
+        public const string RegistroComercialEstructura = $"{RegistroComercial}/estructura";
+        public const string RegistroComercialResolver = $"{RegistroComercial}/resolver";
+        public const string RegistroComercialPedido = $"{RegistroComercial}/pedido";
+        public const string RegistroComercialCrearProductos = $"{RegistroComercial}/crear-productos";
+        public const string CotizacionesCosteadas = $"{Prefix}/comercial/cotizaciones-costeadas";
+        public const string CotizacionesCosteadasCombos = $"{CotizacionesCosteadas}/combos";
+        public static string CotizacionesCosteadasPorId(int n) => $"{CotizacionesCosteadas}/{n}";
+        public static string CotizacionesCosteadasAprobar(int n) => $"{CotizacionesCosteadas}/{n}/aprobar";
         public const string PedidosComercialesAtencion = $"{PedidosComerciales}/atencion";
         public const string PedidosComercialesCalculoCalcular = $"{Prefix}/comercial/pedidos-comerciales-calculo/calcular";
         public const string PedidosComercialesCalculoPorCabecera = $"{Prefix}/comercial/pedidos-comerciales-calculo/por-cabecera";
@@ -458,6 +510,7 @@ public static class ApiRoutes
         public const string GruposEspecificacionTecnicaCopiar   = $"{GruposEspecificacionTecnica}/copiar";
         public const string DisenosVersion          = $"{Prefix}/ingenieria/disenos-version";
         public const string DisenosVersionCombobox  = $"{DisenosVersion}/combobox";
+        public const string DisenosComponenteVariantes = $"{Prefix}/ingenieria/disenos-componente-variantes";
         public const string DisenosVersionSearch    = $"{DisenosVersion}/search";
         public const string DisenosVersionLoadcombos = $"{DisenosVersion}/loadcombos";
         public const string DisenosEstructura               = $"{Prefix}/ingenieria/disenos-estructura";
@@ -469,6 +522,19 @@ public static class ApiRoutes
         public const string DisenosEstructuraComponenteCambiar = $"{DisenosEstructura}/componente/cambiar";
         public const string DisenosEstructuraInsumo         = $"{DisenosEstructura}/insumo";
         public const string DisenosEstructuraInsumoEliminar = $"{DisenosEstructura}/insumo/eliminar";
+        // formulas de consumo en las lineas (script 147)
+        private static string LineaQuery(string d, int v, string s, string c, int n, string p) =>
+            $"COD_DISENO={Uri.EscapeDataString(d)}&NUM_VERSION={v}&COD_SECTOR_PRODUCTO={Uri.EscapeDataString(s)}&COD_COMPONENTE_PRODUCTO={Uri.EscapeDataString(c)}&NUM_SECUENCIA={n}&COD_PRODUCTO_COMPONENTE={Uri.EscapeDataString(p)}";
+        public static string DisenosEstructuraFormulaDisponibles(string d, int v, string s, string c, int n, string p) => $"{DisenosEstructura}/formula/disponibles?{LineaQuery(d, v, s, c, n, p)}";
+        public static string DisenosEstructuraFormulaLinea(string d, int v, string s, string c, int n, string p) => $"{DisenosEstructura}/formula?{LineaQuery(d, v, s, c, n, p)}";
+        public const string DisenosEstructuraFormulaAsignar = $"{DisenosEstructura}/formula/asignar";
+        public const string DisenosEstructuraFormulaGuardar = $"{DisenosEstructura}/formula/guardar";
+        public const string DisenosEstructuraFormulaQuitar  = $"{DisenosEstructura}/formula/quitar";
+        public const string DisenosEstructuraFormulaCalcular = $"{DisenosEstructura}/formula/calcular";
+        public static string DisenosEstructuraFormulaCalcularVersion(bool guardar = true) => $"{DisenosEstructura}/formula/calcular-version?guardar={(guardar ? "true" : "false")}";
+        public static string DisenosEstructuraFormulaDiagrama(string d, int v) => $"{DisenosEstructura}/formula/diagrama/{Uri.EscapeDataString(d)}/{v}";
+        public const string DisenosEstructuraTiposMaterial = $"{DisenosEstructura}/tipos-material";
+        public static string DisenosEstructuraIndicadores(string d, int v) => $"{DisenosEstructura}/indicadores/{Uri.EscapeDataString(d)}/{v}";
         public const string DisenosEstructuraBloquear       = $"{DisenosEstructura}/bloquear";
         public const string DisenosEstructuraDesbloquear    = $"{DisenosEstructura}/desbloquear";
         public const string DisenosEstructuraCopiarVersion  = $"{DisenosEstructura}/copiar-version";
@@ -482,6 +548,7 @@ public static class ApiRoutes
         public const string DisenosEspecificacionesGuardar = $"{DisenosEspecificaciones}/guardar";
         // Operaciones y tiempos estandar (scripts SQL 119 a 122)
         public const string CategoriasOcupacionales        = $"{Prefix}/ingenieria/categorias-ocupacionales";
+        public const string TiposMaterialEstructura        = $"{Prefix}/ingenieria/tipos-material-estructura";
         public const string TiposMaquina                   = $"{Prefix}/ingenieria/tipos-maquina";
         public const string MetodosTiempo                  = $"{Prefix}/ingenieria/metodos-tiempo";
         public const string TiposDistribucionLinea         = $"{Prefix}/produccion/tipos-distribucion-linea";
@@ -552,6 +619,29 @@ public static class ApiRoutes
         public const string GruposEspecificacionTecnicaLoadcombos = $"{Prefix}/ingenieria/grupos-familias-sub-familias-especificacion-tecnica/loadcombos";
     }
 
+    /// <summary>Constructor de formulas (script SQL 145).</summary>
+    public static class Formulacion
+    {
+        public const string Componentes                     = $"{Prefix}/formulacion/componentes";
+        public static string Componente(string cod)        => $"{Componentes}/{Uri.EscapeDataString(cod)}";
+        public const string Elementos                       = $"{Prefix}/formulacion/elementos";
+        public static string ElementosDe(string? componente) => string.IsNullOrWhiteSpace(componente) ? Elementos : $"{Elementos}?componente={Uri.EscapeDataString(componente)}";
+        public static string Elemento(string componente, string elemento) => $"{Elementos}/{Uri.EscapeDataString(componente)}/{Uri.EscapeDataString(elemento)}";
+        public const string Formulas                        = $"{Prefix}/formulacion/formulas";
+        public static string FormulasBuscar(string? search) => string.IsNullOrWhiteSpace(search) ? Formulas : $"{Formulas}?search={Uri.EscapeDataString(search)}";
+        public static string Formula(int num)               => $"{Formulas}/{num}";
+        public static string FormulaCopiar(int num)         => $"{Formulas}/{num}/copiar";
+        public const string FormulasValidar                 = $"{Formulas}/validar";
+        public static string Paleta(string? gc, string? fc, string? sc, string? gp, string? fp, string? sp)
+        {
+            var q = new List<string>();
+            void A(string k, string? v) { if (!string.IsNullOrWhiteSpace(v)) q.Add($"{k}={Uri.EscapeDataString(v)}"); }
+            A("COD_GRUPO_PRODUCTO_CONSUMO", gc); A("COD_FAMILIA_PRODUCTO_CONSUMO", fc); A("COD_SUB_FAMILIA_PRODUCTO_CONSUMO", sc);
+            A("COD_GRUPO_PRODUCTO", gp); A("COD_FAMILIA_PRODUCTO", fp); A("COD_SUB_FAMILIA_PRODUCTO", sp);
+            return $"{Formulas}/paleta" + (q.Count == 0 ? "" : "?" + string.Join("&", q));
+        }
+    }
+
     public static class Controlcalidad
     {
         public const string ClasesDefectosTecnicos         = $"{Prefix}/controlcalidad/clases-defectos-tecnicos";
@@ -601,6 +691,8 @@ public static class ApiRoutes
 
     public static class Logistica
     {
+        // Dashboard de consumo y reglas de perecibilidad (script 321)
+        public const string Consumo = $"{Prefix}/logistica/consumo";
         // ── Requerimientos y Reservas de stock ────────────────────────────────
         // Los lotes alimentan el combo del detalle: el ítem puede no tener lote, así que
         // el combo se deja vaciar.
@@ -948,6 +1040,7 @@ public static class ApiRoutes
         public const string ProcesosCombobox        = $"{Procesos}/combobox";
         public const string ProcesosSearch          = $"{Procesos}/search";
 
+        public const string ProcesosLineas          = $"{Prefix}/produccion/procesos-lineas";
         public const string SubProcesos             = $"{Prefix}/produccion/sub-procesos";
         public const string SubProcesosCombobox     = $"{SubProcesos}/combobox";
         public const string SubProcesosSearch       = $"{SubProcesos}/search";
@@ -974,8 +1067,20 @@ public static class ApiRoutes
 
     public static class Finanzas
     {
+        public const string RendicionCuentasGestion = $"{Prefix}/finanzas/rendicion-cuentas-gestion";
+        public const string TiposConceptosFinancieros = $"{Prefix}/finanzas/tipos-conceptos-financieros";
+        public const string TiposConceptosFinancierosCombobox = $"{TiposConceptosFinancieros}/combobox";
+        public const string ConceptosFinancieros = $"{Prefix}/finanzas/conceptos-financieros";
         public const string Bancos = $"{Prefix}/finanzas/bancos";
         public const string BancosCombobox = $"{Prefix}/finanzas/bancos/combobox";
+        public const string Cajas = $"{Prefix}/finanzas/cajas";
+        /// <summary>Registro de Movimientos de Caja (CAJAS) y de Transacciones Bancarias (BANCO): {ruta}/{clase}[/...], por-pagar, entidades y cajas/{caja}/...</summary>
+        public const string CajaBancos = $"{Prefix}/finanzas/caja-bancos";
+        /// <summary>Conciliacion bancaria: loadcombos, extractos[/{n}] (carga, anular, automatica, candidatos, manual, ajuste, ignorar), resumen y conciliaciones[/{n}] (cerrar, reabrir, grupos/{g}/desconciliar).</summary>
+        public const string ConciliacionBancaria = $"{Prefix}/finanzas/conciliacion-bancaria";
+        /// <summary>Letras de cambio por cobrar (LPCOB) y por pagar (LPPAG): {ruta}/{clase}[/...] (loadcombos, documentos-disponibles, {n}, {n}/movimiento) y buscar-entidades.</summary>
+        public const string LetrasCambio = $"{Prefix}/finanzas/letras-cambio";
+        public const string CajasCombobox = $"{Cajas}/combobox";
         public const string BancosCuentasBancarias = $"{Prefix}/finanzas/bancos-cuentas-bancarias";
         public const string EntidadesCuentasBancarias = $"{Prefix}/finanzas/entidades-cuentas-bancarias";
         public const string TiposCuentasBancarias = $"{Prefix}/finanzas/tipos-cuentas-bancarias";

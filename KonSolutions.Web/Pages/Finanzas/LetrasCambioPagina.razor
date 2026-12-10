@@ -1,0 +1,194 @@
+@using System.Globalization
+@using KONSolutions.Shared.Models.Finanzas
+@inject ISnackbar Snackbar
+@inject HttpClient Http
+@inject ConfigService ConfigSvc
+@inject IDialogService DialogService
+@inject AccessLogService AccessLog
+@inject ControlCambiosClientService Cambios
+@inject ShortcutService ShortcutSvc
+@implements IDisposable
+@inject ErrorLogService ErrorLog
+
+<PageTitle>@LetrasCambioReglas.Titulo(Clase) · @ConfigSvc.Current.NombreApp</PageTitle>
+
+@* LETRAS DE CAMBIO por cobrar (LPCOB) y por pagar (LPPAG): la misma pantalla con la clase de la opcion de menu, con el esquema del Registro de Compras:
+   solapa de la lista y solapa del documento (cabecera + documentos asociados, facturas disponibles e historial). El tipo de operacion es el de la clase (ESTANDAR.TIPOS_OPERACION); el tipo de letra va aparte. *@
+<MudTabs Elevation="0" ActivePanelIndex="@_tab" ActivePanelIndexChanged="@(i => _tab = i)" Rounded="true" ApplyEffectsToContainer="true" PanelClass="pt-4" KeepPanelsAlive="true">
+
+<MudTabPanel Text="@_tituloLista" Icon="@Icons.Material.Filled.List" Disabled="@_enDocumento">
+<div class="d-flex align-center gap-3 mb-4 grid-header-compacto">
+    <div class="grid-header-titulo">
+        <TituloPagina Fallback="@LetrasCambioReglas.Titulo(Clase)" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        <MudText Class="mono" Style="opacity:.5;font-size:.82rem;color:var(--subtitulo-color,#6b6358);">Schema FINANZAS · @_items.Count letras · saldo @_items.Where(x => !LetrasCambioReglas.EsFinal(x.COD_ESTADO_ALIAS)).Sum(x => x.VAL_SALDO).ToString("N2", CultureInfo.InvariantCulture)</MudText>
+    </div>
+    <BarraBusqueda @bind-Value="_search" OnSearch="Load" Placeholder="Buscar por número de letra, cliente o proveedor..." DebounceInterval="400" MaxWidth="520px" Class="grid-header-search" />
+    <AriaCombo TItem="ComboboxItem" Items="_tiposFiltro" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_tipoOperacion" ValueChanged="CambiarTipoOperacion" Label="Tipo de operación" Class="mb-0" Style="min-width:240px;max-width:300px;margin-top:0;" />
+    <AriaCombo TItem="ComboboxItem" Items="_estados" TextFunc="@(x => x.Texto)" ValueFunc="@(x => x.Id)" Value="@_estado" ValueChanged="CambiarEstado" Label="Estado" Class="mb-0" Style="min-width:200px;max-width:260px;margin-top:0;" />
+    <GridClearFiltersButton OnClear="LimpiarFiltros" HasFilters="@_hayFiltros" />
+    <div class="grid-header-divider"></div>
+    <div class="d-flex gap-2">
+        <GridRefreshButton OnRefresh="Load" />
+        <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Header" OnAccion="OnAccionHeader" />
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_claseMenu) && !string.Equals(_claseMenu, Clase, StringComparison.OrdinalIgnoreCase))
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" data-aviso="clase-distinta">Esta opción de menú tiene la clase de operación <b>@_claseMenu</b>, pero esta pantalla es de <b>@Clase</b>: corrige el parámetro de la opción.</MudAlert>
+}
+@if (!string.IsNullOrEmpty(_errorCombos))
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" data-aviso="sin-tipos">@_errorCombos</MudAlert>
+}
+
+<MudPaper Elevation="0" Style="border:1px solid var(--line);">
+    <GridTabla T="LetraLista" Items="_items" Columnas="_columnas" Clave="@($"letras-{Clase.ToLowerInvariant()}")" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaUnica" TextoVacio="Sin letras."
+               OnCambioFiltros="@(h => { _hayFiltros = h; StateHasChanged(); })">
+        <Acciones Context="item">
+            <AccionesBotones CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" Zona="@AccionesBotones.ZonaBotones.Grilla"
+                             OnAccion="@(b => OnAccionGrilla(item, b))" Fila="@item" Filtro="@(b => !LetrasCambioReglas.EsDeFlujo(b.DES_METODO) && LetrasCambioReglas.BotonAplica(b.FLG_ACCION_PUT == true, item.COD_ESTADO_ALIAS))" />
+        </Acciones>
+    </GridTabla>
+</MudPaper>
+</MudTabPanel>
+
+<MudTabPanel Text="@_tituloDocumento" Icon="@Icons.Material.Filled.Description" Disabled="@(!_enDocumento)">
+    @if (_enDocumento)
+    {
+        <LetraDocumento @key="@(_docItem?.NUM_LETRA ?? 0m)" Clase="@Clase" Item="_docItem" Modo="_docModo" Combos="_combos" CodTipoOperacionSugerido="@(string.IsNullOrEmpty(_tipoOperacion) ? null : _tipoOperacion)"
+                        CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" OnCerrar="CerrarDocumento" />
+    }
+</MudTabPanel>
+</MudTabs>
+
+@code {
+    [Parameter] public string Clase { get; set; } = LetrasCambioReglas.PorCobrar;
+    [Parameter] public string CodAplicacion { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+
+    private List<LetraLista> _items = new();
+    private LetraCombos _combos = new();
+    private bool _hayFiltros;
+    private string _search = "", _estado = "", _tipoOperacion = "";
+    private string? _claseMenu, _errorCombos;
+    private Func<Task>? _onCambio;
+
+    private static readonly string[] _codigos = { "GIR", "ACE", "COB", "DSC", "GAR", "END", "DEV", "PRT", "REN", "PAG", "ANU" };
+    private List<ComboboxItem> _estados => (_combos.ESTADOS.Count > 0 ? _combos.ESTADOS.Select(e => new ComboboxItem { Id = e.COD_ESTADO_ALIAS, Texto = e.DES_ESTADO ?? LetrasCambioReglas.TextoEstado(e.COD_ESTADO_ALIAS) }) : _codigos.Select(e => new ComboboxItem { Id = e, Texto = LetrasCambioReglas.TextoEstado(e) })).Prepend(new ComboboxItem { Id = "", Texto = "Todos los estados" }).ToList();
+
+    private List<ComboboxItem> _tiposFiltro => _combos.TIPOS.Select(t => new ComboboxItem { Id = t.COD_TIPO_OPERACION, Texto = $"{t.COD_TIPO_OPERACION} - {t.DES_TIPO_OPERACION}" }).Prepend(new ComboboxItem { Id = "", Texto = "Todos los tipos" }).ToList();
+
+    // ── Documento ──
+    private int _tab;
+    private bool _enDocumento;
+    private LetraLista? _docItem;
+    private CrudModo _docModo = CrudModo.Create;
+    private string _tituloLista => Clase == LetrasCambioReglas.PorPagar ? "Letras por pagar" : "Letras por cobrar";
+    private string _tituloDocumento => !_enDocumento ? "Letra" : _docModo switch { CrudModo.Create => "Girar letra", CrudModo.Read => $"Consultar {_docItem?.NUM_LETRA_CAMBIO}", _ => $"Letra {_docItem?.NUM_LETRA_CAMBIO}" };
+
+    private IReadOnlyList<GridColumna<LetraLista>>? _columnasCache;
+    private IReadOnlyList<GridColumna<LetraLista>> _columnas => _columnasCache ??= new List<GridColumna<LetraLista>>
+    {
+        new() { Titulo = "N°", Texto = x => x.NUM_LETRA.ToString("0"), Orden = x => x.NUM_LETRA, Alineacion = GridAlineacion.Centro, Ancho = "70px" },
+        new() { Titulo = "N° de letra", Texto = x => x.NUM_LETRA_CAMBIO },
+        new() { Titulo = "Tipo de operación", Texto = x => string.IsNullOrWhiteSpace(x.COD_TIPO_OPERACION) ? x.DES_TIPO_OPERACION?.Trim() : $"{x.COD_TIPO_OPERACION} - {x.DES_TIPO_OPERACION?.Trim()}" },
+        new() { Titulo = "Tipo de letra", Texto = x => x.DES_TIPO_LETRA?.Trim() },
+        new() { Titulo = Clase == LetrasCambioReglas.PorPagar ? "Proveedor" : "Cliente", Texto = x => x.DES_ENTIDAD },
+        new() { Titulo = "Emisión", Texto = x => x.FEC_EMISION.ToString("dd/MM/yyyy"), Orden = x => x.FEC_EMISION },
+        new() { Titulo = "Vencimiento", Texto = x => x.FEC_VENCIMIENTO.ToString("dd/MM/yyyy"), Orden = x => x.FEC_VENCIMIENTO,
+                Celda = x => @<span data-celda="vencimiento" style="@(x.FLG_VENCIDA ? "color:var(--mud-palette-error);font-weight:600;" : "")">@x.FEC_VENCIMIENTO.ToString("dd/MM/yyyy")@(x.FLG_VENCIDA ? $" · vencida {x.NUM_DIAS_VENCIDA} d" : "")</span> },
+        new() { Titulo = "Moneda", Texto = x => x.COD_MONEDA, Alineacion = GridAlineacion.Centro },
+        new() { Titulo = "Nominal", Texto = x => x.VAL_NOMINAL.ToString("N2", CultureInfo.InvariantCulture), Orden = x => x.VAL_NOMINAL, Alineacion = GridAlineacion.Derecha },
+        new() { Titulo = "Saldo", Texto = x => x.VAL_SALDO.ToString("N2", CultureInfo.InvariantCulture), Orden = x => x.VAL_SALDO, Alineacion = GridAlineacion.Derecha },
+        new() { Titulo = "Cuenta bancaria", Texto = x => string.IsNullOrEmpty(x.NUM_CUENTA_BANCARIA) ? null : $"{x.COD_BANCO} · {x.NUM_CUENTA_BANCARIA}" },
+        new() { Titulo = "Estado", Texto = x => string.IsNullOrWhiteSpace(x.DES_ESTADO) ? LetrasCambioReglas.TextoEstado(x.COD_ESTADO_ALIAS) : x.DES_ESTADO, Celda = x => @<LetraEstadoEtiqueta Codigo="@x.COD_ESTADO_ALIAS" Texto="@x.DES_ESTADO" ColorFondo="@x.DES_BACKCOLOR" ColorTexto="@x.DES_FORECOLOR" data-celda="estado" /> },
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        await AccessLog.LogNavegacionAsync("FINANZAS", Clase == LetrasCambioReglas.PorPagar ? "LetrasPorPagar" : "LetrasPorCobrar");
+        await ResolverClaseDesdeOpcionAsync();
+        await CargarCombos();
+        await Load();
+        _onCambio = async () => await InvokeAsync(async () => { await CargarCombos(); await Load(); StateHasChanged(); });
+        Cambios.Suscribir(LetrasCambioReglas.Tabla, _onCambio);
+        ShortcutSvc.NuevoRequested += OnAtajoNuevo;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex _reClase = new(@"COD_CLASE_OPERACION\s*=\s*'([^']+)'", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    private async Task ResolverClaseDesdeOpcionAsync()
+    {
+        if (string.IsNullOrWhiteSpace(CodAplicacion) || string.IsNullOrWhiteSpace(CodOpcionAplicacion)) return;
+        try
+        {
+            var r = await Http.GetFromJsonAsync<ApiResponse<AplicacionesOpcionesFormDto>>($"{ApiRoutes.Seguridad.AplicacionesOpciones}/{Uri.EscapeDataString(CodAplicacion)}/{Uri.EscapeDataString(CodOpcionAplicacion)}");
+            var p = r?.Data?.DES_PARAMETRO;
+            if (string.IsNullOrWhiteSpace(p)) return;
+            var m = _reClase.Match(p);
+            _claseMenu = m.Success ? m.Groups[1].Value : p.Trim();
+        }
+        catch (Exception exIgn) { Seguro.Ignorar(exIgn); /* sin parametro accesible: la pantalla sigue siendo de su clase */ }
+    }
+
+    private async Task CargarCombos()
+    {
+        _errorCombos = null;
+        try
+        {
+            var resp = await Http.GetAsync($"{ApiRoutes.Finanzas.LetrasCambio}/{Clase}/loadcombos");
+            if (resp.IsSuccessStatusCode) _combos = (await resp.Content.ReadFromJsonAsync<ApiResponse<LetraCombos>>())?.Data ?? new();
+            else _errorCombos = (await resp.Content.ReadFromJsonAsync<ApiResponse<LetraCombos>>())?.Message ?? "No se pudieron cargar los tipos de letra.";
+        }
+        catch (Exception ex) { await ErrorLog.LogAsync(ex, nameof(LetrasCambioPagina), nameof(CargarCombos)); }
+    }
+
+    private async Task Load()
+    {
+        try
+        {
+            var q = $"{ApiRoutes.Finanzas.LetrasCambio}/{Clase}?SEARCH={Uri.EscapeDataString(_search ?? "")}&COD_ESTADO_ALIAS={Uri.EscapeDataString(_estado ?? "")}&COD_TIPO_OPERACION={Uri.EscapeDataString(_tipoOperacion ?? "")}";
+            _items = (await Http.GetFromJsonAsync<ApiResponse<List<LetraLista>>>(q))?.Data ?? new();
+        }
+        catch (Exception ex)
+        {
+            await ErrorLog.LogAsync(ex, nameof(LetrasCambioPagina), nameof(Load));
+            await ErrorDialogHelper.MostrarAvisoAsync("No se pudo cargar la información. Ver detalle en el log de errores.", DialogService, nameof(LetrasCambioPagina));
+        }
+    }
+
+    private async Task CambiarEstado(string? v) { _estado = v ?? ""; await Load(); }
+    private async Task CambiarTipoOperacion(string? v) { _tipoOperacion = v ?? ""; await Load(); }
+    private void LimpiarFiltros() { _columnasCache = null; _hayFiltros = false; StateHasChanged(); }
+
+    private async void OnAtajoNuevo() => await InvokeAsync(() => Abrir(null, CrudModo.Create));
+    private async Task OnAccionHeader(BotonTreeviewItem b) { if (b.FLG_ACCION_POST == true) await Abrir(null, CrudModo.Create); }
+
+    private async Task OnAccionGrilla(LetraLista item, BotonTreeviewItem b)
+    {
+        if (b.FLG_ACCION_PUT == true) { await Abrir(item, LetrasCambioReglas.BotonAplica(true, item.COD_ESTADO_ALIAS) ? CrudModo.Update : CrudModo.Read); return; }
+        if (b.FLG_ACCION_GET == true) { await Abrir(item, CrudModo.Read); return; }
+        await ErrorDialogHelper.MostrarAvisoAsync($"El botón \"{b.DES_BOTON_OPCION ?? b.COD_BOTON_OPCION}\" (opción {b.COD_OPCION_APLICACION}, código {b.COD_BOTON_OPCION}) todavía no tiene una acción conectada en esta pantalla.", DialogService, nameof(LetrasCambioPagina), "Acción pendiente");
+    }
+
+    /// <summary>Pasa a la solapa del documento; la lista queda deshabilitada mientras tanto.</summary>
+    private Task Abrir(LetraLista? item, CrudModo modo)
+    {
+        if (_combos.TIPOS.Count == 0)
+            return ErrorDialogHelper.MostrarAvisoAsync(_errorCombos ?? "La clase no tiene tipos de operación: créalos en Clases y Tipos de Operaciones.", DialogService, nameof(LetrasCambioPagina));
+        _docItem = item; _docModo = modo; _enDocumento = true; _tab = 1;
+        return Task.CompletedTask;
+    }
+
+    private async Task CerrarDocumento(bool huboCambios)
+    {
+        _enDocumento = false; _docItem = null; _tab = 0;
+        if (huboCambios) await Load();
+    }
+
+    public void Dispose()
+    {
+        Cambios.Desuscribir(LetrasCambioReglas.Tabla, _onCambio ?? (() => Task.CompletedTask));
+        ShortcutSvc.NuevoRequested -= OnAtajoNuevo;
+    }
+}
