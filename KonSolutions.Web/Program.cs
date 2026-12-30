@@ -75,6 +75,7 @@ builder.Services.AddScoped(sp => new CatalogoService<
 
 builder.Services.AddScoped<MotivoService>();
 builder.Services.AddScoped<AsignacionRolService>();
+builder.Services.AddScoped<AsignacionEmpresaService>();
 builder.Services.AddScoped<BiometriaService>();
 builder.Services.AddScoped<FavoritoService>();
 builder.Services.AddScoped<WorkspaceTabService>();

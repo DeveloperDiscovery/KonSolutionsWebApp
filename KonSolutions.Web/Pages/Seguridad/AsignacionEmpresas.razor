@@ -1,0 +1,309 @@
+@* Asignación de Empresas por Rol: un usuario hereda las empresas de su rol,
+   igual que ya hereda sus permisos de Opciones por rol. Mismo patrón maestro-
+   detalle que AsignacionRoles.razor (Rol-Usuario), cambiando el detalle. *@
+@page "/seguridad/asignacion-empresas"
+@attribute [Authorize]
+@inject AsignacionRolService RolSvc
+@inject AsignacionEmpresaService Service
+@inject HttpClient Http
+@inject IDialogService DialogService
+@inject AccessLogService AccessLog
+@inject ISnackbar Snackbar
+@inject LimitesService Limites
+@inject ConfigService ConfigSvc
+
+<PageTitle>Asignación de Empresas · @ConfigSvc.Current.NombreApp</PageTitle>
+
+<div class="d-flex align-center justify-space-between mb-4">
+    <div>
+        <TituloPagina Fallback="Asignación de Empresas a Roles" CodAplicacion="@CodAplicacion" CodOpcionAplicacion="@CodOpcionAplicacion" />
+        <MudText Class="mono" Style="opacity:.5;font-size:.82rem;color:var(--subtitulo-color,#6b6358);">Schema SEGURIDAD · @_roles.Count roles</MudText>
+    </div>
+</div>
+
+@* ── MAESTRO: Roles ── *@
+<MudPaper Elevation="0" Style="border:1px solid var(--line);" Class="mb-4">
+    <MudToolBar Dense="true">
+        <MudText Typo="Typo.h6">Roles</MudText>
+        <MudSpacer />
+        <GridClearFiltersButton OnClear="LimpiarFiltrosRoles" HasFilters="@(_filtrosRoles.Any(f => f.Value is not null))" />
+        <GridRefreshButton OnRefresh="RecargarRoles" />
+    </MudToolBar>
+    <div data-resizable-grid="asignacion-empresas-maestro" data-default-height="300" style="position:relative;">
+    <MudDataGrid T="ComboboxItem" Items="_rolesVisibles" Dense="true" Hover="true" Striped="true"
+                 Height="100%" FixedHeader="true" RowClick="OnRolRowClick"
+                 RowClassFunc="@FilaSeleccionadaRol" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaPadre">
+        <Columns>
+            <TemplateColumn Sortable="false" Title="Código">
+                <HeaderTemplate>
+                    <div class="d-flex align-center gap-1">
+                        <EncabezadoOrdenable Texto="Código" Activo="@(_ordenColumna == 0)" Ascendente="_ordenAscendente" OnClick="@(() => ToggleOrden(0))" />
+                        <FiltroExcelColumna T="ComboboxItem" ItemsBase="@BaseSinEstaColumnaRol(0)"
+                                            ValorDe="@(x => x.Id ?? "")"
+                                            ValoresActivos="_filtrosRoles.GetValueOrDefault(0)"
+                                            ValoresActivosChanged="@(v => AplicarFiltroRol(0, v))" />
+                    </div>
+                </HeaderTemplate>
+                <CellTemplate>@context.Item.Id</CellTemplate>
+            </TemplateColumn>
+            <TemplateColumn Sortable="false" Title="Descripción">
+                <HeaderTemplate>
+                    <div class="d-flex align-center gap-1">
+                        <EncabezadoOrdenable Texto="Descripción" Activo="@(_ordenColumna == 1)" Ascendente="_ordenAscendente" OnClick="@(() => ToggleOrden(1))" />
+                        <FiltroExcelColumna T="ComboboxItem" ItemsBase="@BaseSinEstaColumnaRol(1)"
+                                            ValorDe="@(x => x.Texto ?? "")"
+                                            ValoresActivos="_filtrosRoles.GetValueOrDefault(1)"
+                                            ValoresActivosChanged="@(v => AplicarFiltroRol(1, v))" />
+                    </div>
+                </HeaderTemplate>
+                <CellTemplate>@context.Item.Texto</CellTemplate>
+            </TemplateColumn>
+        </Columns>
+        <NoRecordsContent><MudText Class="pa-6 mono" Style="opacity:.5;">Sin roles.</MudText></NoRecordsContent>
+        <PagerContent><MudDataGridPager T="ComboboxItem" /></PagerContent>
+    </MudDataGrid>
+    <div class="grid-resize-handle"></div>
+    </div>
+</MudPaper>
+
+@* ── DETALLE: Empresas del rol ── *@
+<MudPaper Elevation="0" Style="border:1px solid var(--line);">
+    <div class="d-flex align-center justify-space-between pa-3" style="border-bottom:1px solid var(--line);">
+        <div>
+            <MudText Typo="Typo.h6">Empresas asignadas</MudText>
+            <MudText Class="mono" Style="opacity:.5;font-size:.78rem;">
+                @if (_rolSel is not null) { <text>Rol: @_rolSel.Texto · @_empresas.Count empresas</text> }
+                else { <text>Seleccione un rol arriba</text> }
+            </MudText>
+        </div>
+        <div class="d-flex align-center gap-2">
+            <GridClearFiltersButton OnClear="LimpiarFiltrosEmpresas" HasFilters="@(_filtrosEmpresas.Any(f => f.Value is not null))" />
+            <GridRefreshButton OnRefresh="LoadEmpresas" />
+            <AccionesBotones CodAplicacion="@CodAplicacion"
+                             CodOpcionAplicacion="@CodOpcionAplicacion"
+                             Zona="@AccionesBotones.ZonaBotones.Header"
+                             OnAccion="OnAccionHeader" />
+        </div>
+    </div>
+
+    @if (_rolSel is null)
+    {
+        <MudText Class="pa-6 mono" Style="opacity:.4;">Seleccione un rol para ver sus empresas.</MudText>
+    }
+    else if (_loadingEmpresas)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    }
+    else
+    {
+        <div data-resizable-grid="asignacion-empresas-hija" style="position:relative;">
+        <MudDataGrid T="EmpresaAsignada" Items="_empresasVisibles" Dense="true" Hover="true" Striped="true"
+                     Height="100%" FixedHeader="true"
+                     RowClick="@(e => _filaFocoEmpresa = e.Item)" RowsPerPage="@ConfigSvc.Current.FilasPorPaginaHijo">
+            <Columns>
+                <TemplateColumn Sortable="false" Title="Empresa" Width="@Limites.ColWidth("ESTANDAR.EMPRESAS","COD_EMPRESA",60,100)">
+                    <HeaderTemplate>
+                        <div class="d-flex align-center gap-1">
+                            <EncabezadoOrdenable Campo="COD_EMPRESA" Activo="@(_ordenColumna == 2)" Ascendente="_ordenAscendente" OnClick="@(() => ToggleOrden(2))" />
+                            <FiltroExcelColumna T="EmpresaAsignada" ItemsBase="@BaseSinEstaColumnaEmpresa(0)"
+                                                ValorDe="@(x => x.COD_EMPRESA ?? "")"
+                                                ValoresActivos="_filtrosEmpresas.GetValueOrDefault(0)"
+                                                ValoresActivosChanged="@(v => AplicarFiltroEmpresa(0, v))" />
+                        </div>
+                    </HeaderTemplate>
+                    <CellTemplate>@context.Item.COD_EMPRESA</CellTemplate>
+                </TemplateColumn>
+                <TemplateColumn Sortable="false" Title="Nombre" Width="@Limites.ColWidth("ESTANDAR.EMPRESAS","DES_NOMBRE_EMPRESA",120,350)">
+                    <HeaderTemplate>
+                        <div class="d-flex align-center gap-1">
+                            <EncabezadoOrdenable Campo="DES_NOMBRE_EMPRESA" Activo="@(_ordenColumna == 3)" Ascendente="_ordenAscendente" OnClick="@(() => ToggleOrden(3))" />
+                            <FiltroExcelColumna T="EmpresaAsignada" ItemsBase="@BaseSinEstaColumnaEmpresa(1)"
+                                                ValorDe="@(x => x.DES_NOMBRE_EMPRESA ?? "")"
+                                                ValoresActivos="_filtrosEmpresas.GetValueOrDefault(1)"
+                                                ValoresActivosChanged="@(v => AplicarFiltroEmpresa(1, v))" />
+                        </div>
+                    </HeaderTemplate>
+                    <CellTemplate>@context.Item.DES_NOMBRE_EMPRESA</CellTemplate>
+                </TemplateColumn>
+                <TemplateColumn Title="Acciones" Sortable="false">
+                    <CellTemplate>
+                        @{ var empresa = context.Item; }
+                        <AccionesBotones CodAplicacion="@CodAplicacion"
+                                         CodOpcionAplicacion="@CodOpcionAplicacion"
+                                         Zona="@AccionesBotones.ZonaBotones.Grilla"
+                                         OnAccion="@(b => OnAccionGrilla(empresa, b))" />
+                    </CellTemplate>
+                </TemplateColumn>
+            </Columns>
+            <NoRecordsContent><MudText Class="pa-4 mono" Style="opacity:.5;">Este rol no tiene empresas asignadas.</MudText></NoRecordsContent>
+            <PagerContent><MudDataGridPager T="EmpresaAsignada" /></PagerContent>
+        </MudDataGrid>
+        <div class="grid-resize-handle"></div>
+        </div>
+    }
+</MudPaper>
+
+@code {
+    [Parameter] public string CodAplicacion { get; set; } = "";
+    [Parameter] public string CodOpcionAplicacion { get; set; } = "";
+
+    private List<ComboboxItem> _roles = new();
+    private List<EmpresaAsignada> _empresas = new();
+    private ComboboxItem? _rolSel;
+    private EmpresaAsignada? _filaFocoEmpresa;
+    private bool _loadingEmpresas;
+
+    // Filtros grid roles
+    private readonly Dictionary<int, HashSet<string>?> _filtrosRoles = new();
+    private int? _ordenColumna;
+    private bool _ordenAscendente = true;
+    private void ToggleOrden(int columna)
+    {
+        if (_ordenColumna == columna) _ordenAscendente = !_ordenAscendente;
+        else { _ordenColumna = columna; _ordenAscendente = true; }
+        StateHasChanged();
+    }
+    private List<ComboboxItem> Ordenar_g0(List<ComboboxItem> items) => _ordenColumna switch
+    {
+        0 => _ordenAscendente ? items.OrderBy(x => x.Id).ToList() : items.OrderByDescending(x => x.Id).ToList(),
+        1 => _ordenAscendente ? items.OrderBy(x => x.Texto).ToList() : items.OrderByDescending(x => x.Texto).ToList(),
+        _ => items
+    };
+    private List<EmpresaAsignada> Ordenar_g1(List<EmpresaAsignada> items) => _ordenColumna switch
+    {
+        2 => _ordenAscendente ? items.OrderBy(x => x.COD_EMPRESA).ToList() : items.OrderByDescending(x => x.COD_EMPRESA).ToList(),
+        3 => _ordenAscendente ? items.OrderBy(x => x.DES_NOMBRE_EMPRESA).ToList() : items.OrderByDescending(x => x.DES_NOMBRE_EMPRESA).ToList(),
+        _ => items
+    };
+    private List<ComboboxItem> _rolesVisibles => Ordenar_g0(AplicarTodosRoles(_roles, -1));
+    private List<ComboboxItem> BaseSinEstaColumnaRol(int col) => AplicarTodosRoles(_roles, col);
+
+    private List<ComboboxItem> AplicarTodosRoles(List<ComboboxItem> origen, int excluir)
+    {
+        var hayFiltroKon = false;
+        foreach (var (kc, kv) in _filtrosRoles) if (kc != excluir && kv is not null) { hayFiltroKon = true; break; }
+        if (!hayFiltroKon) return origen;
+
+        IEnumerable<ComboboxItem> q = origen;
+        foreach (var (col, vals) in _filtrosRoles)
+        {
+            if (col == excluir || vals is null) continue;
+            q = col switch
+            {
+                0 => q.Where(x => vals.Contains(x.Id ?? "")),
+                1 => q.Where(x => vals.Contains(x.Texto ?? "")),
+                _ => q
+            };
+        }
+        return q.ToList();
+    }
+
+    private void AplicarFiltroRol(int col, HashSet<string>? vals)
+    {
+        _filtrosRoles[col] = vals;
+        if (_rolSel is not null && !_rolesVisibles.Any(r => r.Id == _rolSel.Id))
+        { _rolSel = null; _empresas = new(); }
+        StateHasChanged();
+    }
+    private void LimpiarFiltrosRoles() { foreach (var k in _filtrosRoles.Keys.ToList()) _filtrosRoles[k] = null; StateHasChanged(); }
+
+    // Filtros grid empresas
+    private readonly Dictionary<int, HashSet<string>?> _filtrosEmpresas = new();
+    private List<EmpresaAsignada> _empresasVisibles => Ordenar_g1(AplicarTodasEmpresas(_empresas, -1));
+    private List<EmpresaAsignada> BaseSinEstaColumnaEmpresa(int col) => AplicarTodasEmpresas(_empresas, col);
+
+    private List<EmpresaAsignada> AplicarTodasEmpresas(List<EmpresaAsignada> origen, int excluir)
+    {
+        var hayFiltroKon = false;
+        foreach (var (kc, kv) in _filtrosEmpresas) if (kc != excluir && kv is not null) { hayFiltroKon = true; break; }
+        if (!hayFiltroKon) return origen;
+
+        IEnumerable<EmpresaAsignada> q = origen;
+        foreach (var (col, vals) in _filtrosEmpresas)
+        {
+            if (col == excluir || vals is null) continue;
+            q = col switch
+            {
+                0 => q.Where(x => vals.Contains(x.COD_EMPRESA ?? "")),
+                1 => q.Where(x => vals.Contains(x.DES_NOMBRE_EMPRESA ?? "")),
+                _ => q
+            };
+        }
+        return q.ToList();
+    }
+
+    private void AplicarFiltroEmpresa(int col, HashSet<string>? vals) { _filtrosEmpresas[col] = vals; StateHasChanged(); }
+    private void LimpiarFiltrosEmpresas() { foreach (var k in _filtrosEmpresas.Keys.ToList()) _filtrosEmpresas[k] = null; StateHasChanged(); }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await AccessLog.LogNavegacionAsync("SEGURIDAD", "AsignacionEmpresas");
+        _roles = await RolSvc.GetRolesComboAsync();
+        if (_roles.Any()) { _rolSel = _roles.First(); await LoadEmpresas(); }
+    }
+
+    private async Task OnRolRowClick(DataGridRowClickEventArgs<ComboboxItem> args)
+    {
+        _rolSel = args.Item;
+        await LoadEmpresas();
+    }
+
+    private string FilaSeleccionadaRol(ComboboxItem item, int _)
+        => _rolSel is not null && item.Id == _rolSel.Id ? "fila-seleccionada" : "";
+
+    private async Task RecargarRoles()
+    {
+        _roles = await RolSvc.GetRolesComboAsync();
+        if (_rolSel is not null && !_roles.Any(r => r.Id == _rolSel.Id)) { _rolSel = null; _empresas = new(); }
+    }
+
+    private async Task LoadEmpresas()
+    {
+        if (_rolSel is null) { _empresas = new(); return; }
+        _loadingEmpresas = true;
+        _empresas = await Service.GetEmpresasDeRolAsync(_rolSel.Id);
+        _loadingEmpresas = false;
+    }
+
+    private Task OnAccionHeader(BotonTreeviewItem b)
+    {
+        if (b.FLG_ACCION_POST == true) return OpenAgregar();
+        return Task.CompletedTask;
+    }
+
+    private Task OnAccionGrilla(EmpresaAsignada empresa, BotonTreeviewItem b)
+    {
+        if (b.FLG_ACCION_DELETE == true) return Quitar(empresa);
+        return Task.CompletedTask;
+    }
+
+    private async Task OpenAgregar()
+    {
+        if (_rolSel is null) return;
+
+        var r = await Http.GetFromJsonAsync<ApiResponse<List<ComboboxItem>>>(ApiRoutes.Estandar.EmpresasCombobox);
+        var todas = r?.Data ?? new();
+
+        var asignadas = _empresas.Select(e => e.COD_EMPRESA).ToHashSet();
+        var disponibles = todas.Where(e => !asignadas.Contains(e.Id)).ToList();
+
+        var dlg = await DialogService.ShowAsync<AgregarEmpresaRolDialog>(
+            $"Agregar empresa al rol {_rolSel.Texto}",
+            new DialogParameters { ["CodRol"] = _rolSel.Id, ["Disponibles"] = disponibles },
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, BackdropClick = false, CloseOnEscapeKey = false });
+        if ((await dlg.Result) is { Canceled: false }) await LoadEmpresas();
+    }
+
+    private async Task Quitar(EmpresaAsignada e)
+    {
+        if (_rolSel is null || string.IsNullOrWhiteSpace(e.COD_EMPRESA)) return;
+        var confirm = await DialogService.ShowMessageBox("Confirmar",
+            $"¿Quitar la empresa '{e.DES_NOMBRE_EMPRESA}' del rol '{_rolSel.Texto}'?", yesText: "Quitar", cancelText: "Cancelar");
+        if (confirm == true)
+        {
+            var (ok, msg) = await Service.QuitarAsync(_rolSel.Id, e.COD_EMPRESA!);
+            if (ok) { Snackbar.Add("Empresa quitada del rol.", Severity.Success); await LoadEmpresas(); }
+            else await ErrorDialogHelper.MostrarMensajeAsync(msg, DialogService, nameof(AsignacionEmpresas));
+        }
+    }
+}

@@ -105,6 +105,16 @@ public class RolAsignado
     public string? DES_USUARIO     { get; set; }
 }
 
+/// <summary>Empresa asignada a un Rol — detalle de la pantalla Seguridad &gt;
+/// Asignación de Empresas (maestro: Roles; detalle: Empresas del rol elegido).</summary>
+public class EmpresaAsignada
+{
+    public string? COD_ROL_USUARIO    { get; set; }
+    public string? DES_ROL_USUARIO    { get; set; }
+    public string? COD_EMPRESA        { get; set; }
+    public string? DES_NOMBRE_EMPRESA { get; set; }
+}
+
 public class OpcionAsignada
 {
     public string? COD_ROL_USUARIO       { get; set; }
