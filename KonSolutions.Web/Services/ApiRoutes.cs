@@ -103,6 +103,8 @@ public static class ApiRoutes
         public const string BotonesEstandar       = $"{Prefix}/seguridad/botones-estandar";
         public const string RolesUsuarioUsuarios  = $"{Prefix}/seguridad/roles-usuario-usuarios";
         public const string MisRoles              = $"{Prefix}/seguridad/roles-usuario-usuarios/mis-roles";
+        public const string RolesUsuarioEmpresas         = $"{Prefix}/seguridad/roles-usuario-empresas";
+        public const string RolesUsuarioEmpresasPorRol   = $"{RolesUsuarioEmpresas}/por-rol";
         public const string RolesUsuariosAplicacionesOpcionesBotones = $"{Prefix}/seguridad/roles-usuarios-aplicaciones-opciones-botones";
         public const string BotonesTreeview       = $"{Prefix}/seguridad/roles-usuarios-aplicaciones-opciones-botones/treeview";
         public const string BotonesTreeviewLogos  = $"{BotonesTreeview}/logos";
