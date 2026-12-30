@@ -225,6 +225,10 @@ public static class ApiRoutes
         public const string UbigeosDownloadFromSnippet = $"{Ubigeos}/download-from-snippet";
         public const string TiposEmpresa               = $"{Prefix}/estandar/tipos-empresa";
         public const string TiposEmpresaCombobox       = $"{TiposEmpresa}/combobox";
+        public const string Empresas                   = $"{Prefix}/estandar/empresas";
+        public const string EmpresasCombobox           = $"{Empresas}/combobox";
+        public const string EmpresasSearch             = $"{Empresas}/search";
+        public const string EmpresasDominiosCorreo     = $"{Prefix}/estandar/empresas-dominios-correo";
         public const string Paises                     = $"{Prefix}/estandar/paises";
         public const string PaisesDownloadFromSnippet  = $"{Paises}/download-from-snippet";
         public const string PaisesDownloadStatus       = $"{Paises}/flag-download-status";
