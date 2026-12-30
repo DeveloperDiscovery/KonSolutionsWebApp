@@ -197,6 +197,8 @@ public static class ApiRoutes
         public const string MotivosPorTipo        = $"{Motivos}/por-tipo";
         public const string TiposEntidades        = $"{Prefix}/estandar/tipos-entidades";
         public const string TiposEntidadesCombobox = $"{TiposEntidades}/combobox";
+        public const string TiposEmpresa          = $"{Prefix}/estandar/tipos-empresa";
+        public const string TiposEmpresaCombobox  = $"{TiposEmpresa}/combobox";
         public const string EntidadesTiposEntidades = $"{Prefix}/estandar/entidades-tipos-entidades";
         public const string EntidadesTiposEntidadesShowselect = $"{EntidadesTiposEntidades}/showselect";
         public const string EntidadesTiposEntidadesShowcomboxid = $"{EntidadesTiposEntidades}/showcomboxid";
@@ -223,8 +225,6 @@ public static class ApiRoutes
         public const string Ubigeos                    = $"{Prefix}/estandar/ubigeos";
         public const string UbigeosCombobox            = $"{Ubigeos}/combobox";
         public const string UbigeosDownloadFromSnippet = $"{Ubigeos}/download-from-snippet";
-        public const string TiposEmpresa               = $"{Prefix}/estandar/tipos-empresa";
-        public const string TiposEmpresaCombobox       = $"{TiposEmpresa}/combobox";
         public const string Paises                     = $"{Prefix}/estandar/paises";
         public const string PaisesDownloadFromSnippet  = $"{Paises}/download-from-snippet";
         public const string PaisesDownloadStatus       = $"{Paises}/flag-download-status";
@@ -980,6 +980,12 @@ public static class ApiRoutes
         public const string EntidadesCuentasBancarias = $"{Prefix}/finanzas/entidades-cuentas-bancarias";
         public const string TiposCuentasBancarias = $"{Prefix}/finanzas/tipos-cuentas-bancarias";
         public const string TiposCuentasBancariasCombobox = $"{Prefix}/finanzas/tipos-cuentas-bancarias/combobox";
+
+        public const string Cajas = $"{Prefix}/finanzas/cajas";
+        public const string CajasCombobox = $"{Prefix}/finanzas/cajas/combobox";
+
+        public const string RendicionCuentas = $"{Prefix}/finanzas/rendicion-cuentas";
+        public const string RendicionCuentasCombobox = $"{Prefix}/finanzas/rendicion-cuentas/combobox";
 
         // XML recibidos de los proveedores: los comprobantes que bajó el servicio del correo y el servicio mismo.
         public const string CpeRecibidos = $"{Prefix}/finanzas/cpe-recibidos";
